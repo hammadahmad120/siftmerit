@@ -239,7 +239,7 @@ A "Needs" entry still holds: no task before the demo needs a task after it.
 
 | # | Task | Kind | Needs | How to check | Decide then |
 |---|---|---|---|---|---|
-| 20 | mailsift client: token made and cached, results checked | Build | 3, 5 | An API call lists emails through our client | Whether the token cache lives in Redis |
+| 20 | mailsift client: token made and cached, results checked | Build | 3, 5 | `npm run mailbox:check` lists emails through our client (changed on 2026-11-30 from "an API call lists emails") | Whether the token cache lives in Redis |
 | 21 | Mailbox secret stored encrypted, settings screen | Build | 8, 20 | The settings screen shows the connected address, fetched through mailsift | How the secret is entered, how the encryption key is kept |
 | 22 | List emails for a job through the queue (step 4, first half) | Build | 10, 12, 16, 21 | The saved rows match the mailbox: emails in the date range with a PDF or Word attachment and matching subject words | The list cap, the multiple-subject-phrase gap, whether to fix gaps in mailsift or work around them |
 | 23 | Group by subject with counts (step 4, first half) | Build | 22 | The screen shows subject groups with counts | How subjects are grouped |
