@@ -50,7 +50,7 @@ Run from the repo root, each in its own terminal.
 | `npm run ai:check` | Development only. One tiny real AI call through the wrapper (section 12). It costs money. |
 | `npm run requirements:try` | Development only. Drafts one job's requirements without the queue (section 13). It costs money. |
 | `npm run mailbox:connect` | Development only. Gets the test mailbox's secret with one Allow click (section 7). |
-| `npm run mailbox:check` | Development only. Lists five emails from the test mailbox through mailsift (section 7). |
+| `npm run mailbox:check` | Development only. Lists five emails from the test mailbox through the product's mailsift client (section 7). |
 
 All three `dev` commands restart their part when a file changes.
 
@@ -76,10 +76,10 @@ Redis is not started by any of these. It is a program installed on the machine t
 | `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` | Web app (sign-in) | none. The same values as `SUPABASE_URL` and `SUPABASE_PUBLISHABLE_KEY` |
 | `OPENAI_API_KEY` | Worker, `ai:check`, `requirements:try` | none |
 | `AI_MODEL_REQUIREMENTS`, `AI_MODEL_CV_READ`, `AI_THINKING_REQUIREMENTS`, `AI_THINKING_CV_READ`, `AI_TIMEOUT_MS` | Worker, `ai:check`, `requirements:try` | `gpt-6-luna`, `gpt-6-luna`, `none`, `none`, `60000` |
-| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | Mailbox scripts | none |
+| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | The mailsift client (so far only through the mailbox scripts) | none |
 | `DEV_MAILBOX_REFRESH_TOKEN` | `mailbox:check` | none |
-| `MAILSIFT_URL` | `mailbox:check` | `http://127.0.0.1:3000/mcp` |
-| `MAILSIFT_SERVER_KEY` | `mailbox:check` | none |
+| `MAILSIFT_URL` | The mailsift client (so far only through `mailbox:check`) | `http://127.0.0.1:3000/mcp` |
+| `MAILSIFT_SERVER_KEY` | The mailsift client (so far only through `mailbox:check`) | none |
 
 A bad setting stops the part at start with a message that names it, for example `API settings check failed. Fix these in the repo-root .env file or your shell: API_PORT (...)`.
 
@@ -102,6 +102,7 @@ Core is a workspace package: a folder in the repo that the API and the worker im
 - `WorkRunRepository` (`src/work-runs.repository.ts`): the only code that touches the `work_runs` table. See section 9.
 - `AiCallRepository` (`src/ai-calls.repository.ts`): the only code that touches the cost log table `ai_calls`. See section 12.
 - The AI wrapper (`src/ai/`): `createAiCaller`, the one door to the AI model; `AiCallError`; `aiEnvShape`, the AI settings; and the price list. See section 12.
+- The mailsift client (`src/mailbox/`): `createMailsiftClient`, the one door to a mailbox; `MailboxError`; and `mailboxEnvShape`, the Google and mailsift settings. See section 7.
 - The work queues (`src/queue.ts`): the general class `WorkQueue`; for each of the two queues its name, the shape of its work item, the adding side for the API (`DemoQueue`, `RequirementsQueue`) and the running side for the worker (`createDemoWorker`, `createRequirementsWorker`); `NoMoreTriesError`, `isFinalFailure` and `isWorkerLost`; and `createQueueTroubleLogger`. See section 9.
 
 **Traps**
@@ -313,7 +314,7 @@ Every screen calls the API through `apiFetch(path, init?)`, or a small function 
 
 ## 7. Mailbox (Gmail through mailsift)
 
-Nothing in the product reads mail yet. What exists is the setup and two scripts that prove the chain works. The real client is task 20, and storing a company's mailbox secret is task 21.
+Nothing in the running product reads mail yet. What exists is the setup, the client that every later mail call goes through, and two scripts. The client is used so far only by the check script. Storing a company's mailbox secret and the Settings screen are task 21; listing a job's emails is task 22.
 
 ### The chain
 
@@ -328,6 +329,52 @@ mailsift  --->  Gmail             read only
 - **The pass** (Google calls it an access token) is made from the secret, lasts one hour, and is what mailsift gets.
 - A request to mailsift carries two keys: `Authorization: Bearer <server key>` ("we may use this mailsift") and `X-Mail-Token: <pass>` ("this mailbox").
 - mailsift keeps no session. One `POST /mcp` with a `tools/call` message stands alone, and the data comes back as JSON inside a text field. A refusal comes back the same way, as `{ code, message, hint }` with `isError: true`.
+
+### The client (`packages/core/src/mailbox/`)
+
+`createMailsiftClient({ env, getSecret, logger })` builds it. It starts at "we have a company's mailbox secret" and does everything after that. It offers two questions so far:
+
+- `getProfile(context)`: which mailbox this is. It also proves the whole chain.
+- `searchMail(context, search)`: one page of matching emails, newest first, at most 100: sender, date, subject, Gmail's short preview and the names of the attached files. Never the text of an email. The answer holds `next_page_token` for the next page.
+
+`context` is `{ tenantId, traceId }`: the company, from the sign-in check or a checked work item, and the ID of the request or work item for the logs. Fetching one email (`get_email`) is added in task 26.
+
+**Where the secret comes from.** The client does not know. It is built with a function `getSecret(tenantId)` and calls it only at the moment a new pass is needed. The check script's function returns the test mailbox's secret from `.env`; from task 21 the product's function reads it from the database.
+
+**The pass keeper (`pass.ts`).**
+
+- A pass is kept in the memory of the running program, one per company, with a "use until" time: the life Google gives in its answer (`expires_in`, about an hour) minus 5 minutes.
+- There is no timer. Each mail call looks at the clock: before "use until" the kept pass is used, after it a new one is made. So Google is not called for a mailbox nobody is reading.
+- When several calls need a pass for the same company at the same moment, one call goes to Google and the others wait for its answer.
+- The pass is never stored: not in the database, not in Redis, not in a log line. The API and each worker have a pass of their own for a mailbox. That works because a newer pass does not end an older one (checked with Google on 2026-11-30).
+
+**One question (`mailsift-client.ts`).** mailsift speaks MCP, the protocol AI agents use to call tools. Our code is not an agent and knows which tool it wants, so it sends one plain web request holding one MCP message, and no MCP library:
+
+```json
+{ "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+  "params": { "name": "search_mail", "arguments": { "after": "2026-11-01", "page_size": 5 } } }
+```
+
+The answer is unpacked from the text field and checked against a fixed form. A field the form does not list is dropped; a listed field that is missing or of the wrong kind refuses the whole answer. The field names are mailsift's own (`message_id`, `next_page_token`).
+
+**When something goes wrong** the client throws a `MailboxError` with a fixed word (`code`), who failed (`source`: `google` or `mailsift`) and `canRetry`:
+
+| Word | When | `canRetry` |
+|---|---|---|
+| `reconnect_needed` | Google says the secret has ended or was removed, or mailsift says the pass allows more than reading | no |
+| `setup_wrong` | Google refuses our client ID or secret, or mailsift refuses our server key | no |
+| `pass_refused` | mailsift refused a pass, and then a new pass too | yes |
+| `slow_down` | Gmail's limit was hit | yes |
+| `unreachable` | Google or mailsift did not answer, was too slow (20 seconds for Google, 60 for mailsift), or had a fault of its own | yes |
+| `bad_request` | Our question was wrong, such as a search with no filter | no |
+| `not_found` | The thing asked for does not exist | no |
+| `bad_answer` | The answer is not in the expected form, or mailsift uses a refusal word the client does not know | no |
+
+The client tries again by itself in one case only: mailsift says the pass is not valid. It throws that pass away, makes a new one and asks once more. Everything else is left to the caller: a work item's retry tries again when `canRetry` is true, and a handler should stop at once when it is false. mailsift already retries Gmail's "slow down" itself, so a retry loop in the client would multiply the calls for one failure.
+
+**Log lines.** "mailbox pass made" once per new pass, and one "mailsift call" or "mailsift call failed" line per question, with the company's ID, the trace ID, the tool, the result word, how long it took and mailsift's own request ID (`mailsiftRequestId`, which is in mailsift's log too). Never a subject, a sender, a pass or a secret. Failures that are our own fault (`setup_wrong`, `bad_request`, `bad_answer`) are logged as errors, the others as warnings.
+
+**Not wired in yet.** The API and the worker do not build a client and do not ask for the mailbox settings (`mailboxEnvShape`), so both start without them. Task 21 adds it to the API, task 22 to the worker.
 
 ### The Google project
 
@@ -361,9 +408,9 @@ Both are in `services/worker/src/scripts/` and are for the development machine o
 npm run dev:env -- --http
 ```
 
-The script makes a pass, asks mailsift which mailbox it is, and prints the date, sender and subject of the five newest emails.
+The script builds the client with a function that returns the test mailbox's secret from `.env`, asks which mailbox it is, and prints the date, sender and subject of the five newest emails. Its last lines say how often the secret was asked for: once for the two questions, which shows that the second question used the pass of the first. It uses a stand-in company ID, because the test mailbox belongs to no company until task 21.
 
-Both scripts use plain prints, not the logger. A secret or an email subject must never go through the logger.
+Both scripts show their own output with plain prints, not the logger. A secret or an email subject must never go through the logger. The check script also shows the client's log lines, which hold IDs only.
 
 A third script in the same folder, `npm run test-set:send`, sends the emails of the test set. It is described in section 11.
 
@@ -376,6 +423,10 @@ A third script in the same folder, `npm run test-set:send`, sends the emails of 
 - **Use `127.0.0.1`, not `localhost`, for mailsift.** It listens on `127.0.0.1` only.
 - **mailsift refuses a search with no filter** and allows a date range of at most 365 days.
 - **After a failed script, npm prints several lines starting with `npm error`.** The script's own message is the line above them.
+- **The list of a search has no attachment ID.** The client drops mailsift's `attachment_id` on purpose: Gmail gives a file a new ID on every read of its email, so an ID from a list is soon wrong. Task 26 reads the IDs fresh when it fetches an email.
+- **A value of the wrong kind is refused in plain words.** mailsift's MCP library answers a wrongly shaped question with text, not with its usual JSON refusal. The client reads that as `bad_request`.
+- **Gmail's "access refused" looks like a bad pass.** mailsift reports Gmail's 401 and 403 with the same word, `AUTH_TOKEN_INVALID`. So the client gets a new pass and asks once more, and `pass_refused` is marked "a second try can help".
+- **One small entry per company stays in memory** until the program stops: the pass and its "use until" time. It is replaced when a new pass is made, not cleaned up.
 - **"In production" is not tried yet.** Google's pages do not agree on whether an unreviewed app may read mail there. See the open points in [decisions.md](decisions.md).
 
 ## 8. Database and companies (Supabase)

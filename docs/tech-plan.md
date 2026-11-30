@@ -304,7 +304,7 @@ A "Needs" entry still holds: no task before the demo needs a task after it.
 Checked in the mailsift code on 2026-11-12 (`/home/hammadahmad/Documents/mail-sift/mailsift`).
 
 - Over HTTP it is stateless: `POST /mcp` with `Authorization: Bearer <server key>` and `X-Mail-Token: <Google access token>`. One running server can serve every company's mailbox.
-- Our backend must hold the mailbox refresh token and our Google client ID and secret, create the one-hour access token, and cache it for about 55 minutes (task 20).
+- Our backend must hold the mailbox refresh token and our Google client ID and secret, create the one-hour access token, and keep it in memory until 5 minutes before it ends (task 20; first written as "cache it for about 55 minutes").
 - Results come back as JSON inside a text field. Our client parses and checks it (task 20).
 - `collect_mail` cannot fetch a chosen list of emails. After HR picks groups, we fetch each email with `get_email` and keep our own queue and bookmark (task 26).
 - `search_mail` lists newest first only, 100 per page, and fetches each message in full to build the list. We sort oldest first ourselves (task 22).
