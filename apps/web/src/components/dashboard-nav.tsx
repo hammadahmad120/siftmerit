@@ -11,6 +11,7 @@ import { usePathname } from "next/navigation";
 const MENU_ITEMS = [
   { href: "/", label: "Home" },
   { href: "/jobs", label: "Jobs" },
+  { href: "/settings", label: "Settings" },
 ] as const;
 
 /**

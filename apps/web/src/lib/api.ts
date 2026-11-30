@@ -378,6 +378,52 @@ export function listDemoRuns(): Promise<{ runs: WorkRun[] }> {
 }
 
 /**
+ * Where a company's mailbox stands. `reconnect_needed`: Google no longer
+ * accepts our access (the password changed, or access was removed), and
+ * somebody must click Allow again.
+ */
+export type MailboxStatus = "connected" | "reconnect_needed";
+
+/** The company's mailbox as the Settings screen shows it. It never holds a secret. */
+export type Mailbox = {
+  emailAddress: string;
+  status: MailboxStatus;
+  /** When access was found ended. Null while connected. */
+  accessEndedAt: string | null;
+  /** The user who clicked Allow last. Null when that account is gone. */
+  connectedByEmail: string | null;
+  connectedAt: string;
+};
+
+/** The company's mailbox, or `{ mailbox: null }` when none is connected. */
+export function getMailbox(): Promise<{ mailbox: Mailbox | null }> {
+  return apiFetch<{ mailbox: Mailbox | null }>("/v1/mailbox");
+}
+
+/**
+ * Starts "Connect mailbox": the Google link to send the browser to, and the
+ * check value that is in it. The page remembers the value before it leaves
+ * (`lib/mailbox-connect.ts`).
+ */
+export function startMailboxConnect(): Promise<{ url: string; state: string }> {
+  return apiFetch<{ url: string; state: string }>("/v1/mailbox/connect/start", { method: "POST" });
+}
+
+/**
+ * Finishes "Connect mailbox" with the one-time code Google put into the
+ * return page's address. Google's code works once: after any error answer HR
+ * starts again from Settings. Another address than the connected one gets an
+ * `ApiError` with status 409 and the code `mailbox_address_differs`.
+ */
+export function finishMailboxConnect(code: string): Promise<{ mailbox: Mailbox }> {
+  return apiFetch<{ mailbox: Mailbox }>("/v1/mailbox/connect/finish", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ code }),
+  });
+}
+
+/**
  * The same question, asked by the sign-in form straight after Supabase
  * accepted the password, with the token from that answer. Nothing is signed
  * out here: the form decides what to do and which message to show. A user
