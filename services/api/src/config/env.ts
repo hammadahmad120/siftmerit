@@ -1,4 +1,4 @@
-import { databaseEnvShape, loadSettings, sharedEnvSchema } from "@siftmerit/core";
+import { databaseEnvShape, loadSettings, mailboxEnvShape, sharedEnvSchema } from "@siftmerit/core";
 import { z } from "zod";
 
 const WHERE = "It is on the Supabase project's Settings > API Keys page.";
@@ -17,6 +17,13 @@ const envSchema = sharedEnvSchema.extend({
   ...databaseEnvShape,
   // Safe outside the server. Used only to check sign-in tokens.
   SUPABASE_PUBLISHABLE_KEY: z.string({ error: `is missing. ${WHERE}` }).min(1, `is empty. ${WHERE}`),
+
+  // Reading a company's mailbox: our app's name and password at Google,
+  // mailsift's address and key, and the key the mailbox secrets are
+  // encrypted with. None but mailsift's address has a default, so the API
+  // does not start without them. They come from core, because the worker
+  // needs the same from the task that lists a job's emails.
+  ...mailboxEnvShape,
 });
 
 export type Env = z.infer<typeof envSchema>;

@@ -20,6 +20,7 @@
     "mailbox:check": "npm run mailbox:check --workspace @siftmerit/worker",
     "test-set:send": "npm run test-set:send --workspace @siftmerit/worker --",
     "typecheck": "npm run typecheck --workspaces --if-present",
+    "test": "npm run test --workspaces --if-present",
     "lint": "npm run lint --workspaces --if-present"
   }
 }

@@ -17,3 +17,18 @@ export function createPublishableClient(env: Env): SupabaseClient {
     auth: { persistSession: false, autoRefreshToken: false },
   });
 }
+
+/**
+ * The email of one sign-in account, asked from Supabase's sign-in service
+ * with the secret-key client. Null when the account is gone or the service
+ * cannot be asked: a screen then shows one line less, and nothing fails.
+ */
+export async function findUserEmail(db: SupabaseClient, userId: string): Promise<string | null> {
+  try {
+    const { data, error } = await db.auth.admin.getUserById(userId);
+    if (error || !data.user) return null;
+    return data.user.email ?? null;
+  } catch {
+    return null;
+  }
+}

@@ -1,0 +1,206 @@
+import { randomBytes } from "node:crypto";
+import {
+  encryptSecret,
+  MailboxError,
+  type CompanyMailboxes,
+  type Logger,
+  type MailboxConnectionRepository,
+  type MailboxConnectionRow,
+  type MailboxStatus,
+} from "@siftmerit/core";
+import { z } from "zod";
+import { AppError, ConflictError, ServiceUnavailableError } from "../lib/errors.js";
+import {
+  buildAllowLink,
+  cancelSecret,
+  GoogleConnectError,
+  swapCodeForSecret,
+  type GoogleAppSettings,
+} from "../lib/google-oauth.js";
+
+/** The page of the web app Google sends the browser back to, after the web app's own address. */
+const RETURN_PATH = "/settings/mailbox/callback";
+
+/** A company's mailbox as the Settings screen gets it. It never holds the secret. */
+export type MailboxView = {
+  emailAddress: string;
+  status: MailboxStatus;
+  /** When access was found ended. Null while connected. */
+  accessEndedAt: string | null;
+  /** The email of the user who clicked Allow last. Null when that account is gone. */
+  connectedByEmail: string | null;
+  connectedAt: string;
+};
+
+/** What the return page sends: the one-time code Google put into its address. */
+export const finishConnectRequestSchema = z.object({
+  code: z.string().trim().min(1).max(2000),
+});
+
+/**
+ * Who is asking. All of it comes from the sign-in check and the request's own
+ * ID, never from the request's body or address.
+ */
+export type MailboxCaller = {
+  tenantId: string;
+  userId: string;
+  requestId: string;
+  log: Logger;
+};
+
+export type MailboxServiceSettings = GoogleAppSettings & {
+  /** The web app's address. Google sends the browser back to a page of it. */
+  CORS_ORIGIN: string;
+  MAILBOX_SECRET_KEY: string;
+};
+
+const OUR_SIDE = "The mailbox could not be connected because of a problem on our side.";
+
+/**
+ * The rules for a company's mailbox connection. A company has one mailbox;
+ * every user of the company may connect it.
+ */
+export class MailboxService {
+  private readonly redirectUri: string;
+
+  constructor(
+    private readonly connections: MailboxConnectionRepository,
+    private readonly mailboxes: CompanyMailboxes,
+    private readonly settings: MailboxServiceSettings,
+    /** Looks a user's email up at the sign-in service. Null when it cannot be found. */
+    private readonly findUserEmail: (userId: string) => Promise<string | null>,
+  ) {
+    this.redirectUri = `${settings.CORS_ORIGIN.replace(/\/$/, "")}${RETURN_PATH}`;
+  }
+
+  /** The company's mailbox, or null when none is connected. Reads our table only. */
+  async get(tenantId: string): Promise<MailboxView | null> {
+    const row = await this.connections.find(tenantId);
+    return row ? this.toView(row) : null;
+  }
+
+  /**
+   * Step 1 of connecting: the Google link, and the check value that is in it.
+   *
+   * The check value (`state`) is made here and kept by the browser, not by
+   * us. Google hands it back unchanged, and the return page accepts an answer
+   * only when it carries the value that page's own browser stored. So a link
+   * holding somebody else's one-time code is refused before it reaches us.
+   *
+   * When the company already has a mailbox, its address goes into the link as
+   * a hint, so Google offers that account first.
+   */
+  async startConnect(tenantId: string): Promise<{ url: string; state: string }> {
+    const existing = await this.connections.find(tenantId);
+    const state = randomBytes(32).toString("base64url");
+    const url = buildAllowLink({
+      clientId: this.settings.GOOGLE_CLIENT_ID,
+      redirectUri: this.redirectUri,
+      state,
+      addressHint: existing?.email_address,
+    });
+    return { url, state };
+  }
+
+  /**
+   * Step 2 of connecting, after the Allow click: turns the one-time code into
+   * a saved, working connection.
+   *
+   *   1. Swap the code at Google for the mailbox secret.
+   *   2. Try the secret: make a pass and ask mailsift which mailbox it opens.
+   *      Only a secret that works, and can only read, goes on.
+   *   3. If the company already has a mailbox, the address must be the same.
+   *      A mailbox never changes by accident; to change it, it is
+   *      disconnected first.
+   *   4. Encrypt the secret, tied to the company, and save it.
+   *
+   * When a step after 1 refuses, the new secret is cancelled at Google again,
+   * so no unused access is left behind in somebody's Google account. Google's
+   * code works once, so after any failure HR starts again from Settings.
+   */
+  async finishConnect(caller: MailboxCaller, code: string): Promise<MailboxView> {
+    const secret = await this.swapCode(caller, code);
+
+    try {
+      const profile = await this.tryNewSecret(caller, secret);
+
+      const existing = await this.connections.find(caller.tenantId);
+      if (existing && existing.email_address.toLowerCase() !== profile.email_address.toLowerCase()) {
+        // The message names the company's own mailbox, to its own user. The
+        // log line of a refused request holds the code only.
+        throw new ConflictError(
+          `This company is connected to ${existing.email_address}. Sign in at Google with that address.`,
+          "mailbox_address_differs",
+        );
+      }
+
+      const row = await this.connections.save(caller.tenantId, {
+        emailAddress: profile.email_address,
+        secretEncrypted: encryptSecret(secret, this.settings.MAILBOX_SECRET_KEY, caller.tenantId),
+        connectedBy: caller.userId,
+      });
+      return await this.toView(row);
+    } catch (error) {
+      const cancelled = await cancelSecret(secret);
+      caller.log.warn("mailbox connect: the new secret was not kept", { cancelledAtGoogle: cancelled });
+      throw error;
+    }
+  }
+
+  /** Step 1 of `finishConnect`, with Google's refusals turned into our answers. */
+  private async swapCode(caller: MailboxCaller, code: string): Promise<string> {
+    try {
+      return await swapCodeForSecret({ settings: this.settings, code, redirectUri: this.redirectUri });
+    } catch (error) {
+      if (!(error instanceof GoogleConnectError)) throw error;
+      if (error.problem === "code_refused") {
+        throw new AppError(400, "Google did not accept this sign-in. Please connect again.", "connect_code_refused");
+      }
+      if (error.problem === "unreachable") {
+        throw new ServiceUnavailableError(
+          "Google could not be reached. Please connect again in a moment.",
+          "google_unreachable",
+        );
+      }
+      // Our client ID, client secret or return address is wrong, or Google
+      // gave no secret although we asked for one.
+      caller.log.error("mailbox connect: Google did not give a secret", { problem: error.problem });
+      throw new AppError(500, OUR_SIDE, "connect_setup_wrong");
+    }
+  }
+
+  /** Step 2 of `finishConnect`, with the client's errors turned into our answers. */
+  private async tryNewSecret(caller: MailboxCaller, secret: string) {
+    try {
+      return await this.mailboxes.tryNewSecret({ tenantId: caller.tenantId, traceId: caller.requestId }, secret);
+    } catch (error) {
+      if (!(error instanceof MailboxError)) throw error;
+      if (error.code === "reconnect_needed") {
+        // mailsift says the secret allows more than reading mail.
+        throw new AppError(
+          400,
+          "This mailbox could not be connected with read-only access. Please connect again.",
+          "connect_not_read_only",
+        );
+      }
+      if (error.canRetry) {
+        throw new ServiceUnavailableError(
+          "The mailbox could not be checked right now. Please connect again in a moment.",
+          "mailbox_unreachable",
+        );
+      }
+      // Already logged by the client, with the reason.
+      throw new AppError(500, OUR_SIDE, "connect_setup_wrong");
+    }
+  }
+
+  private async toView(row: MailboxConnectionRow): Promise<MailboxView> {
+    return {
+      emailAddress: row.email_address,
+      status: row.status,
+      accessEndedAt: row.access_ended_at,
+      connectedByEmail: row.connected_by ? await this.findUserEmail(row.connected_by) : null,
+      connectedAt: row.connected_at,
+    };
+  }
+}

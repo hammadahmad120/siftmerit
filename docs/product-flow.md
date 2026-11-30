@@ -26,7 +26,7 @@ How this was discussed, and how to continue: plain simple words, honest neutral 
 - **Scout is copied, not shared.** The useful Scout pieces are copied into the new product now. Anything that does not fit is left behind. Scout is removed from InstantBot later. While both copies exist, avoid improving Scout inside InstantBot.
 - **Mostly a fixed workflow, with a small agent on top.** The workflow does the repeated work. The agent talks with HR in a chat panel and re-runs workflow steps. The agent is not a long-running process: a job is saved data, and the agent wakes when HR sends a message.
 - **Backend code fetches the mail.** No AI is used to find or pick emails.
-- **Pilot companies only.** No public sign-up. Accounts and the mailbox connection are set up by us. One mailbox per company. Each company's data is still kept fully separate from day one.
+- **Pilot companies only.** No public sign-up. Accounts are set up by us. The mailbox is connected by the company itself: HR clicks "Connect mailbox" on the Settings screen and gives Google's Allow click (changed on 2026-11-30; before, the mailbox connection was set up by us too). One mailbox per company. Each company's data is still kept fully separate from day one.
 - **Interface:** normal screens plus a chat panel.
 
 ## 3. The flow

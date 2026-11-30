@@ -8,7 +8,12 @@ import type { SupabaseClient } from "@supabase/supabase-js";
  * company itself and the lookup that finds a user's company, so they have no
  * company filter to add.
  */
-export type TenantTable = "ai_calls" | "job_requirements" | "jobs" | "work_runs";
+export type TenantTable =
+  | "ai_calls"
+  | "job_requirements"
+  | "jobs"
+  | "mailbox_connections"
+  | "work_runs";
 
 /**
  * Every database function our code may call. Each one takes the company's ID

@@ -21,6 +21,15 @@ export { costUsd, KNOWN_MODELS, MODEL_PRICES } from "./ai/prices.js";
 export type { AiModel, ModelPrice, TokenCounts } from "./ai/prices.js";
 export { AI_THINKING_LEVELS, aiEnvShape } from "./ai/settings.js";
 export type { AiEnv, AiPurpose, AiThinking } from "./ai/settings.js";
+export { MailboxConnectionRepository } from "./mailbox-connections.repository.js";
+export type {
+  MailboxConnectionRow,
+  MailboxSecretRow,
+  MailboxStatus,
+  NewMailboxConnection,
+} from "./mailbox-connections.repository.js";
+export { createCompanyMailboxes, MailboxNotConnectedError } from "./mailbox/company-mailboxes.js";
+export type { CompanyMailboxes } from "./mailbox/company-mailboxes.js";
 export { MailboxError } from "./mailbox/errors.js";
 export type { MailboxErrorCode, MailboxErrorSource } from "./mailbox/errors.js";
 export { createMailsiftClient } from "./mailbox/mailsift-client.js";
@@ -63,6 +72,7 @@ export type {
   DraftRequirementsDeps,
   DraftRequirementsResult,
 } from "./requirements/draft.js";
+export { decryptSecret, encryptSecret, isSecretKey, SecretUnreadableError } from "./secret-encryption.js";
 export { WorkRunAlreadyActiveError, WorkRunRepository } from "./work-runs.repository.js";
 export type { WorkRunError, WorkRunKind, WorkRunRow, WorkRunStatus } from "./work-runs.repository.js";
 export {

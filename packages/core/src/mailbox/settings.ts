@@ -6,6 +6,7 @@
 // Until then that part starts without any Google or mailsift setting.
 
 import { z } from "zod";
+import { isSecretKey } from "../secret-encryption.js";
 
 /** Where Google swaps a one-time code or a mailbox secret for a pass. */
 export const GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token";
@@ -24,6 +25,13 @@ export const mailboxEnvShape = {
   MAILSIFT_URL: z.url().default("http://127.0.0.1:3000/mcp"),
   // Proves to mailsift that we may use it. A secret.
   MAILSIFT_SERVER_KEY: required("Copy one key from MCP_SERVER_KEYS in mailsift's .env file."),
+  // The key the mailbox secrets are encrypted with before they are saved in
+  // the database (secret-encryption.ts). A secret, and the one thing that
+  // must never be in the database. If it is lost, every company connects its
+  // mailbox once more; nothing else is lost.
+  MAILBOX_SECRET_KEY: required("Make one with: openssl rand -base64 32").refine(isSecretKey, {
+    error: "must be 32 bytes in base64. Make one with: openssl rand -base64 32",
+  }),
 };
 
 export type MailboxEnv = {
@@ -31,4 +39,5 @@ export type MailboxEnv = {
   GOOGLE_CLIENT_SECRET: string;
   MAILSIFT_URL: string;
   MAILSIFT_SERVER_KEY: string;
+  MAILBOX_SECRET_KEY: string;
 };
