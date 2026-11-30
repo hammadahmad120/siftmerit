@@ -1,32 +1,32 @@
-import { loadSettings, sharedEnvSchema } from "@siftmerit/core";
+import { GOOGLE_TOKEN_URL, loadSettings, mailboxEnvShape, sharedEnvSchema } from "@siftmerit/core";
 import { z } from "zod";
 
 // Settings for the three mailbox scripts in this folder. They are kept apart
 // from the worker's own settings (config/env.ts), so `npm run dev:worker`
 // still starts without any Google or mailsift setting.
+//
+// The Google and mailsift settings themselves are written once, in core
+// (`mailboxEnvShape`), because the product's mailsift client needs the same.
 
 /** Where Google swaps a one-time code or a mailbox secret for a pass. */
-export const GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token";
+export { GOOGLE_TOKEN_URL };
 
 /** A setting that must be present and not empty. `help` says where to get it. */
 function required(help: string) {
   return z.string({ error: `is missing. ${help}` }).min(1, `is empty. ${help}`);
 }
 
+// The connect script talks to Google only, so it does not ask for mailsift's settings.
 const connectSchema = sharedEnvSchema.extend({
-  // The app's own name and password at Google. They identify Siftmerit, not
-  // any mailbox.
-  GOOGLE_CLIENT_ID: required("Copy client_id from the JSON file Google gave you."),
-  GOOGLE_CLIENT_SECRET: required("Copy client_secret from the JSON file Google gave you."),
+  GOOGLE_CLIENT_ID: mailboxEnvShape.GOOGLE_CLIENT_ID,
+  GOOGLE_CLIENT_SECRET: mailboxEnvShape.GOOGLE_CLIENT_SECRET,
 });
 
-const checkSchema = connectSchema.extend({
+const checkSchema = sharedEnvSchema.extend({
+  ...mailboxEnvShape,
   // The test mailbox's long-lived secret (refresh token). Development only:
   // the product keeps each company's secret encrypted in the database.
   DEV_MAILBOX_REFRESH_TOKEN: required("Run `npm run mailbox:connect` to get it."),
-  // mailsift listens on 127.0.0.1 only, so the default does not say "localhost".
-  MAILSIFT_URL: z.url().default("http://127.0.0.1:3000/mcp"),
-  MAILSIFT_SERVER_KEY: required("Copy one key from MCP_SERVER_KEYS in mailsift's .env file."),
 });
 
 // For `npm run test-set:send`. It needs no Google project and no mailsift: it

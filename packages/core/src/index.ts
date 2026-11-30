@@ -21,6 +21,20 @@ export { costUsd, KNOWN_MODELS, MODEL_PRICES } from "./ai/prices.js";
 export type { AiModel, ModelPrice, TokenCounts } from "./ai/prices.js";
 export { AI_THINKING_LEVELS, aiEnvShape } from "./ai/settings.js";
 export type { AiEnv, AiPurpose, AiThinking } from "./ai/settings.js";
+export { MailboxError } from "./mailbox/errors.js";
+export type { MailboxErrorCode, MailboxErrorSource } from "./mailbox/errors.js";
+export { createMailsiftClient } from "./mailbox/mailsift-client.js";
+export type {
+  ListedEmail,
+  MailAttachmentType,
+  MailboxProfile,
+  MailSearch,
+  MailSearchPage,
+  MailsiftClient,
+} from "./mailbox/mailsift-client.js";
+export type { GetMailboxSecret, MailCallContext } from "./mailbox/pass.js";
+export { GOOGLE_TOKEN_URL, mailboxEnvShape } from "./mailbox/settings.js";
+export type { MailboxEnv } from "./mailbox/settings.js";
 export { JobCreateKeyUsedError, JobRepository } from "./jobs.repository.js";
 export type { JobRow, JobStatus, JobSummaryRow, NewJob } from "./jobs.repository.js";
 export {
