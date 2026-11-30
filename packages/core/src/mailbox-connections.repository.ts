@@ -132,6 +132,32 @@ export class MailboxConnectionRepository {
     if (error) throw toDatabaseError("mailbox_connections mark ended", error);
   }
 
+  /**
+   * Notes that the company's secret works after all, on a row that says access
+   * has ended. A row that is already `connected` is not touched.
+   */
+  async markWorking(tenantId: string): Promise<void> {
+    const { error } = await forTenant(this.db, tenantId)
+      .update("mailbox_connections", {
+        status: "connected" satisfies MailboxStatus,
+        access_ended_at: null,
+      })
+      .eq("status", "reconnect_needed" satisfies MailboxStatus);
+
+    if (error) throw toDatabaseError("mailbox_connections mark working", error);
+  }
+
+  /**
+   * Removes the company's row, and with it our copy of the secret. A company
+   * with no row is not an error: afterwards no mailbox is connected, which is
+   * what was asked for.
+   */
+  async remove(tenantId: string): Promise<void> {
+    const { error } = await forTenant(this.db, tenantId).delete("mailbox_connections");
+
+    if (error) throw toDatabaseError("mailbox_connections delete", error);
+  }
+
   /** Changes the company's row and gives it back, or null when the company has none. */
   private async change(
     tenantId: string,

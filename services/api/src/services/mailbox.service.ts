@@ -1,7 +1,10 @@
 import { randomBytes } from "node:crypto";
 import {
+  decryptSecret,
   encryptSecret,
   MailboxError,
+  MailboxNotConnectedError,
+  SecretUnreadableError,
   type CompanyMailboxes,
   type Logger,
   type MailboxConnectionRepository,
@@ -30,6 +33,25 @@ export type MailboxView = {
   /** The email of the user who clicked Allow last. Null when that account is gone. */
   connectedByEmail: string | null;
   connectedAt: string;
+};
+
+/**
+ * What the live test of a connection found.
+ *
+ * - `working`: mailsift read the mailbox just now.
+ * - `access_ended`: Google no longer accepts the secret. The row says so now.
+ * - `could_not_check`: Google or mailsift could not be asked, or something is
+ *   wrong on our side. Nothing is known about the mailbox, so nothing changed.
+ * - `not_connected`: the company has no mailbox.
+ */
+export type MailboxCheck = "working" | "access_ended" | "could_not_check" | "not_connected";
+
+/** The answer of the live test: what it found, and what the row says afterwards. */
+export type MailboxCheckAnswer = {
+  check: MailboxCheck;
+  /** Null when no mailbox is connected. */
+  status: MailboxStatus | null;
+  accessEndedAt: string | null;
 };
 
 /** What the return page sends: the one-time code Google put into its address. */
@@ -139,12 +161,92 @@ export class MailboxService {
         secretEncrypted: encryptSecret(secret, this.settings.MAILBOX_SECRET_KEY, caller.tenantId),
         connectedBy: caller.userId,
       });
+      // A pass made from the earlier secret is not used any more.
+      this.mailboxes.forget(caller.tenantId);
       return await this.toView(row);
     } catch (error) {
       const cancelled = await cancelSecret(secret);
       caller.log.warn("mailbox connect: the new secret was not kept", { cancelledAtGoogle: cancelled });
       throw error;
     }
+  }
+
+  /**
+   * The live test, run each time the Settings screen opens: asks mailsift
+   * "which mailbox is this?" with the company's stored secret.
+   *
+   * Only one finding changes the row: Google says the secret has ended. When
+   * Google or mailsift cannot be reached, that is our trouble and says nothing
+   * about the mailbox, so the row stays as it was and HR is not told to
+   * reconnect. A row that says "ended" while the secret works is put right.
+   */
+  async check(caller: MailboxCaller): Promise<MailboxCheckAnswer> {
+    let check: MailboxCheck;
+    try {
+      await this.mailboxes.getProfile({ tenantId: caller.tenantId, traceId: caller.requestId });
+      check = "working";
+    } catch (error) {
+      if (error instanceof MailboxNotConnectedError) {
+        check = "not_connected";
+      } else if (error instanceof MailboxError) {
+        // `reconnect_needed` was noted on the row where the call was made
+        // (core's company mailboxes). Every other word was logged there.
+        check = error.code === "reconnect_needed" ? "access_ended" : "could_not_check";
+      } else if (error instanceof SecretUnreadableError) {
+        // Our key does not open the stored secret. That is a fault of our
+        // setup, not of the mailbox, and must not ask a company to reconnect.
+        caller.log.error("mailbox check: the stored secret could not be decrypted");
+        check = "could_not_check";
+      } else {
+        throw error;
+      }
+    }
+
+    const row = await this.connections.find(caller.tenantId);
+    if (!row) return { check: "not_connected", status: null, accessEndedAt: null };
+
+    if (check === "working" && row.status === "reconnect_needed") {
+      await this.connections.markWorking(caller.tenantId);
+      return { check, status: "connected", accessEndedAt: null };
+    }
+    return { check, status: row.status, accessEndedAt: row.access_ended_at };
+  }
+
+  /**
+   * Makes sure no mailbox is connected: cancels the secret at Google, so our
+   * app loses its access there too, and removes the company's row.
+   *
+   * Safe to call twice. A second call finds no row and does nothing, and it
+   * ends like the first. Google saying "this secret is already cancelled or
+   * has ended" is not an error either: that is the state that was wanted.
+   *
+   * The order matters. Google comes first: if removing the row failed after
+   * that, a second "Disconnect" would repair it. The other way round, a
+   * failed call to Google would leave a secret there that nobody holds any
+   * more. When Google cannot be reached at all, the row is removed all the
+   * same: we can then no longer read the mailbox, and only the entry in the
+   * owner's Google account stays until they remove it.
+   */
+  async disconnect(caller: MailboxCaller): Promise<void> {
+    const stored = await this.connections.findSecret(caller.tenantId);
+    if (!stored) return;
+
+    let atGoogle: "cancelled" | "already_gone" | "unreachable" | "secret_unreadable";
+    try {
+      const secret = decryptSecret(stored.secret_encrypted, this.settings.MAILBOX_SECRET_KEY, caller.tenantId);
+      atGoogle = await cancelSecret(secret);
+    } catch (error) {
+      if (!(error instanceof SecretUnreadableError)) throw error;
+      // A secret we cannot read cannot be cancelled. The row still goes.
+      atGoogle = "secret_unreadable";
+    }
+
+    await this.connections.remove(caller.tenantId);
+    this.mailboxes.forget(caller.tenantId);
+
+    const line = { atGoogle };
+    if (atGoogle === "cancelled" || atGoogle === "already_gone") caller.log.info("mailbox disconnected", line);
+    else caller.log.warn("mailbox disconnected, but the secret was not cancelled at Google", line);
   }
 
   /** Step 1 of `finishConnect`, with Google's refusals turned into our answers. */

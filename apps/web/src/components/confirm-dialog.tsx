@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, type ReactNode } from "react";
-import { BUTTON_CLASSES } from "@/lib/styles";
+import { BUTTON_CLASSES, DANGER_BUTTON_CLASSES } from "@/lib/styles";
 
 /**
  * A popup that asks HR one question before something is done, and says what
@@ -16,7 +16,8 @@ import { BUTTON_CLASSES } from "@/lib/styles";
  * `children` is the body: what will happen, and what it costs. `busy` is
  * true while the answer "yes" is being carried out; the buttons are switched
  * off then, and Esc does nothing. `problem` is a sentence shown when it could
- * not be carried out.
+ * not be carried out. `danger` makes the "yes" button red, for an answer
+ * that removes something or cuts something off.
  */
 export function ConfirmDialog(props: {
   open: boolean;
@@ -28,6 +29,7 @@ export function ConfirmDialog(props: {
   busyLabel: string;
   busy: boolean;
   problem: string | null;
+  danger?: boolean;
   onConfirm: () => void;
   onCancel: () => void;
 }) {
@@ -82,7 +84,7 @@ export function ConfirmDialog(props: {
           type="button"
           onClick={onConfirm}
           disabled={busy}
-          className={`px-4 py-2 ${BUTTON_CLASSES}`}
+          className={`px-4 py-2 ${props.danger ? DANGER_BUTTON_CLASSES : BUTTON_CLASSES}`}
         >
           {busy ? busyLabel : confirmLabel}
         </button>

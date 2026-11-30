@@ -141,7 +141,16 @@ export function createPassKeeper(deps: {
     if (kept.get(tenantId)?.pass === pass) kept.delete(tenantId);
   }
 
-  return { getPass, forget };
+  /**
+   * Throws away whatever pass is kept for a company. Called when the
+   * company's mailbox was connected anew or disconnected, so the next mail
+   * call makes its pass from the secret that is stored now.
+   */
+  function forgetCompany(tenantId: string): void {
+    kept.delete(tenantId);
+  }
+
+  return { getPass, forget, forgetCompany };
 }
 
 export type PassKeeper = ReturnType<typeof createPassKeeper>;

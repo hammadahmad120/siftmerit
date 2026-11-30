@@ -332,7 +332,12 @@ export function createMailsiftClient(deps: {
     return ask(context, "search_mail", values, searchSchema);
   }
 
-  return { getProfile, searchMail };
+  /** Throws away the pass kept for a company. See `forgetCompany` of the pass keeper. */
+  function forgetPass(tenantId: string): void {
+    passes.forgetCompany(tenantId);
+  }
+
+  return { getProfile, searchMail, forgetPass };
 }
 
 export type MailsiftClient = ReturnType<typeof createMailsiftClient>;

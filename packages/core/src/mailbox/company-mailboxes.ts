@@ -74,6 +74,17 @@ export function createCompanyMailboxes(deps: {
       watched(context, () => client.searchMail(context, search)),
 
     /**
+     * To be called when a company's mailbox was connected anew or
+     * disconnected. The pass made from the earlier secret is thrown away, so
+     * this program does not go on reading with it.
+     *
+     * It reaches this program's memory only. Another running program (a
+     * second API, a worker) keeps its own pass until that ends, an hour at
+     * most; cancelling the secret at Google ends such a pass sooner.
+     */
+    forget: (tenantId: string) => client.forgetPass(tenantId),
+
+    /**
      * Tries a secret that is not saved yet: makes a pass from it and asks
      * mailsift which mailbox it opens. Used at the moment a mailbox is
      * connected, so that only a secret that works, and can only read, is ever

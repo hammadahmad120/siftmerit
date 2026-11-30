@@ -20,8 +20,16 @@
  *               The guide's grey is too faint on cream (1.46:1) and is not
  *               used for text.
  *
- * Red is outside this list on purpose. It is Tailwind's own red and is used
- * for error messages only.
+ * Three colours are outside this list on purpose. They are Tailwind's own
+ * and say how something stands, as people know it from other products:
+ *
+ *   green  it works: the "Connected" label of the mailbox. Also kept for a
+ *          tick that is met.
+ *   amber  not known or not sure: a connection that could not be checked.
+ *          Also kept for a tick that is not clear.
+ *   red    error messages, a state that needs repair ("Access ended"), and a
+ *          button that removes something or cuts something off ("Disconnect").
+ *          Also kept for a tick that is not met.
  */
 @theme {
   --color-brand-navy: #0f1b3d;

@@ -424,6 +424,36 @@ export function finishMailboxConnect(code: string): Promise<{ mailbox: Mailbox }
 }
 
 /**
+ * What the live test of the connection found. `could_not_check`: Google or
+ * mailsift could not be asked just now, which says nothing about the mailbox.
+ */
+export type MailboxCheck = "working" | "access_ended" | "could_not_check" | "not_connected";
+
+/** The answer of the live test: what it found, and the mailbox's status afterwards. */
+export type MailboxCheckAnswer = {
+  check: MailboxCheck;
+  /** Null when no mailbox is connected. */
+  status: MailboxStatus | null;
+  accessEndedAt: string | null;
+};
+
+/**
+ * Tests the company's connection live. The Settings screen asks this each
+ * time it opens, after it has shown what is saved.
+ */
+export function checkMailbox(): Promise<MailboxCheckAnswer> {
+  return apiFetch<MailboxCheckAnswer>("/v1/mailbox/check", { method: "POST" });
+}
+
+/**
+ * Disconnects the company's mailbox: the access is cancelled at Google and
+ * our copy of the secret is removed. Asking twice ends the same way as once.
+ */
+export function disconnectMailbox(): Promise<{ mailbox: null }> {
+  return apiFetch<{ mailbox: null }>("/v1/mailbox", { method: "DELETE" });
+}
+
+/**
  * The same question, asked by the sign-in form straight after Supabase
  * accepted the password, with the token from that answer. Nothing is signed
  * out here: the form decides what to do and which message to show. A user

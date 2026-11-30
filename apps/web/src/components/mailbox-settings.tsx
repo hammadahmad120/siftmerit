@@ -1,18 +1,27 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { ConfirmDialog } from "@/components/confirm-dialog";
 import { useMe } from "@/components/me-context";
-import { apiFailureMessage, getMailbox, startMailboxConnect, type Mailbox } from "@/lib/api";
+import {
+  apiFailureMessage,
+  checkMailbox,
+  disconnectMailbox,
+  getMailbox,
+  startMailboxConnect,
+  type Mailbox,
+} from "@/lib/api";
 import { rememberConnectStart } from "@/lib/mailbox-connect";
-import { BUTTON_CLASSES } from "@/lib/styles";
+import { BUTTON_CLASSES, DANGER_OUTLINE_BUTTON_CLASSES } from "@/lib/styles";
 
 /**
  * The mailbox section of Settings, in two columns. Left, always the same:
  * what Siftmerit does with the mailbox, said before the access is asked for.
- * Right: where the company's mailbox stands, and the button that fits.
+ * Right: where the company's mailbox stands, and the buttons that fit.
  *
- * Every user of the company sees the same and may connect the mailbox. The
- * company is never sent: the API finds it from the sign-in token.
+ * Every user of the company sees the same and may connect, reconnect and
+ * disconnect. The company is never sent: the API finds it from the sign-in
+ * token.
  */
 export function MailboxSettings() {
   return (
@@ -57,6 +66,17 @@ function MailboxPromises() {
   );
 }
 
+/**
+ * How the live test of the connection stands. It runs by itself each time
+ * the page opens; there is no button for it.
+ *
+ * - `checking`: the answer is on its way.
+ * - `working`: mailsift read the mailbox just now. Shown as a green "Connected".
+ * - `unknown`: the test could not be run (Google, mailsift or our API could
+ *   not be reached). That says nothing about the mailbox. Shown in amber.
+ */
+type LiveTest = "checking" | "working" | "unknown";
+
 /** The right column: loading, no mailbox, connected, or access ended. */
 function MailboxState() {
   // The signed-in company. It is remembered with the check value when HR
@@ -68,22 +88,46 @@ function MailboxState() {
   // has no mailbox.
   const [mailbox, setMailbox] = useState<Mailbox | null | undefined>(undefined);
   const [loadProblem, setLoadProblem] = useState<string | null>(null);
+  const [liveTest, setLiveTest] = useState<LiveTest>("checking");
 
-  // Asked each time the page appears, so a mailbox that was just connected shows.
+  // Two steps, each time the page appears. First what is saved, which is
+  // quick and is shown at once. Then the live test, which asks Google and
+  // mailsift and takes a moment; its answer corrects what is shown.
   useEffect(() => {
-    // If the page is left before the answer arrives, the answer is dropped.
+    // If the page is left before an answer arrives, the answer is dropped.
     let left = false;
 
-    getMailbox()
-      .then((answer) => {
-        if (left) return;
-        setMailbox(answer.mailbox);
-        setLoadProblem(null);
-      })
-      .catch((error: unknown) => {
+    async function load() {
+      let saved: Mailbox | null;
+      try {
+        saved = (await getMailbox()).mailbox;
+      } catch (error) {
         if (!left) setLoadProblem(apiFailureMessage(error));
-      });
+        return;
+      }
+      if (left) return;
+      setMailbox(saved);
+      setLoadProblem(null);
+      if (!saved) return;
 
+      try {
+        const answer = await checkMailbox();
+        if (left) return;
+        if (answer.status === null) {
+          // Somebody disconnected it in the meantime.
+          setMailbox(null);
+          return;
+        }
+        const { status, accessEndedAt } = answer;
+        setMailbox((shown) => (shown ? { ...shown, status, accessEndedAt } : shown));
+        setLiveTest(answer.check === "working" ? "working" : "unknown");
+      } catch {
+        // The test itself could not be asked for. What is saved stays shown.
+        if (!left) setLiveTest("unknown");
+      }
+    }
+
+    void load();
     return () => {
       left = true;
     };
@@ -107,7 +151,8 @@ function MailboxState() {
   if (mailbox.status === "reconnect_needed") {
     return (
       <>
-        <p role="alert" className="font-medium text-red-700">
+        <StateLabel tone="red">Access ended</StateLabel>
+        <p role="alert" className="mt-2 font-medium text-red-700">
           Access to this mailbox has ended
         </p>
         <p className="mt-1 font-medium break-all">{mailbox.emailAddress}</p>
@@ -117,24 +162,74 @@ function MailboxState() {
             ? `, found on ${new Date(mailbox.accessEndedAt).toLocaleDateString()}`
             : ""}
           . This happens when the mailbox&apos;s password was changed or the access was removed at
-          Google.
+          Google. Sign in to the same mailbox again to go on.
         </p>
+        <ConnectButton label="Reconnect" tenantId={tenantId} />
+        <DisconnectButton mailbox={mailbox} onDisconnected={() => setMailbox(null)} />
       </>
     );
   }
 
   return (
     <>
-      <span className="inline-block rounded-full border border-brand-navy/30 px-2.5 py-0.5 text-xs font-medium text-brand-light-navy">
-        Connected
-      </span>
+      <LiveTestLabel liveTest={liveTest} />
       <p className="mt-2 font-medium break-all">{mailbox.emailAddress}</p>
       <p className="mt-2 text-sm text-brand-light-navy">
         Connected
         {mailbox.connectedByEmail ? ` by ${mailbox.connectedByEmail}` : ""} on{" "}
         {new Date(mailbox.connectedAt).toLocaleDateString()}
       </p>
+      {liveTest === "unknown" ? (
+        <p className="mt-2 text-sm text-brand-light-navy">
+          The connection could not be checked right now. Nothing is wrong with your mailbox; open
+          this page again in a moment.
+        </p>
+      ) : null}
+      <DisconnectButton mailbox={mailbox} onDisconnected={() => setMailbox(null)} />
     </>
+  );
+}
+
+/** The colours of a state label. The meaning of each is in `globals.css`. */
+const LABEL_TONES = {
+  green: "border-green-600/30 bg-green-50 text-green-800",
+  amber: "border-amber-600/30 bg-amber-50 text-amber-800",
+  red: "border-red-600/30 bg-red-50 text-red-700",
+  // Nothing is known yet: the page's own navy.
+  plain: "border-brand-navy/30 bg-white text-brand-light-navy",
+} as const;
+
+const DOT_TONES = {
+  green: "bg-green-600",
+  amber: "bg-amber-500",
+  red: "bg-red-600",
+  plain: "bg-brand-light-navy/50",
+} as const;
+
+/**
+ * The small label that says how the mailbox stands, with a dot of the same
+ * colour. The colour never stands alone: the words say the same.
+ */
+function StateLabel({ tone, children }: { tone: keyof typeof LABEL_TONES; children: string }) {
+  return (
+    <span
+      className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-medium ${LABEL_TONES[tone]}`}
+    >
+      <span aria-hidden="true" className={`size-1.5 rounded-full ${DOT_TONES[tone]}`} />
+      {children}
+    </span>
+  );
+}
+
+/** The label above a connected mailbox's address, as the live test stands. */
+function LiveTestLabel({ liveTest }: { liveTest: LiveTest }) {
+  return (
+    // "polite": a screen reader says the new word when the test has finished.
+    <span aria-live="polite">
+      {liveTest === "checking" ? <StateLabel tone="plain">Checking...</StateLabel> : null}
+      {liveTest === "working" ? <StateLabel tone="green">Connected</StateLabel> : null}
+      {liveTest === "unknown" ? <StateLabel tone="amber">Not checked</StateLabel> : null}
+    </span>
   );
 }
 
@@ -142,6 +237,9 @@ function MailboxState() {
  * The button that starts a connection: it asks the API for the Google link,
  * remembers the check value that is in the link, and sends the browser to
  * Google. HR comes back on the return page (`mailbox-return.tsx`).
+ *
+ * "Reconnect" is the same button. The API puts the connected address into
+ * the link as a hint, and accepts the answer only for that same address.
  */
 function ConnectButton({ label, tenantId }: { label: string; tenantId: string | null }) {
   // True from the click until the browser has left for Google.
@@ -190,5 +288,65 @@ function ConnectButton({ label, tenantId }: { label: string; tenantId: string | 
         </p>
       ) : null}
     </>
+  );
+}
+
+/**
+ * "Disconnect", with the popup that asks first. While the answer "yes" is
+ * carried out the popup's buttons are switched off, so a second click does
+ * nothing. A second call that arrives all the same (another tab, another
+ * user) ends like the first: the API answers "no mailbox is connected".
+ */
+function DisconnectButton(props: { mailbox: Mailbox; onDisconnected: () => void }) {
+  const { mailbox, onDisconnected } = props;
+  const [asking, setAsking] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+
+  async function disconnect() {
+    setBusy(true);
+    setProblem(null);
+    try {
+      await disconnectMailbox();
+      setAsking(false);
+      onDisconnected();
+    } catch (error) {
+      setProblem(apiFailureMessage(error));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="mt-4">
+      <button
+        type="button"
+        onClick={() => {
+          setProblem(null);
+          setAsking(true);
+        }}
+        className={`px-4 py-2 ${DANGER_OUTLINE_BUTTON_CLASSES}`}
+      >
+        Disconnect
+      </button>
+
+      <ConfirmDialog
+        open={asking}
+        title="Disconnect the mailbox?"
+        confirmLabel="Disconnect"
+        busyLabel="Disconnecting..."
+        busy={busy}
+        problem={problem}
+        danger
+        onConfirm={() => void disconnect()}
+        onCancel={() => setAsking(false)}
+      >
+        <p>
+          Siftmerit will no longer read <span className="font-medium break-all">{mailbox.emailAddress}</span>
+          . Its access is removed at Google too.
+        </p>
+        <p>You can connect a mailbox again at any time.</p>
+      </ConfirmDialog>
+    </div>
   );
 }

@@ -67,5 +67,37 @@ export function createMailboxController(mailboxService: MailboxService) {
         next(error);
       }
     },
+
+    /**
+     * `POST /v1/mailbox/check`: the live test of the connection, asked by the
+     * Settings screen each time it opens. The answer says what the test found
+     * and what the mailbox's status is afterwards. It is always 200: "could
+     * not check" is an answer, not a failure of the request.
+     */
+    check: async (req: Request, res: Response, next: NextFunction) => {
+      try {
+        const caller = callerOf(req);
+        const answer = await mailboxService.check(caller);
+        req.log.info("mailbox checked", { check: answer.check });
+        res.json(answer);
+      } catch (error) {
+        next(error);
+      }
+    },
+
+    /**
+     * `DELETE /v1/mailbox`: makes sure no mailbox is connected. The answer is
+     * `{ mailbox: null }`, also when none was connected: one call or two end
+     * the same way.
+     */
+    disconnect: async (req: Request, res: Response, next: NextFunction) => {
+      try {
+        const caller = callerOf(req);
+        await mailboxService.disconnect(caller);
+        res.json({ mailbox: null });
+      } catch (error) {
+        next(error);
+      }
+    },
   };
 }
