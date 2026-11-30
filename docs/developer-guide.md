@@ -40,17 +40,16 @@ Run from the repo root, each in its own terminal.
 
 | Command | What it starts |
 |---|---|
-| `npm run dev:api` | The API on port 4100. Health check: `http://localhost:4100/v1/health`. |
+| `npm run dev:api` | The API on port 4100. Health check: `http://localhost:4100/v1/health`. It does not start without the Supabase settings and the mailbox settings. |
 | `npm run dev:worker` | The worker. It listens to the queues, runs work items and saves their status. Redis must be running, and `OPENAI_API_KEY` must be set. |
 | `npm run dev:web` | The web app on `http://localhost:3100`. |
 | `npm run typecheck` | The type check for all four parts. It must pass after every task. |
 | `npm run lint` | ESLint for the web app, with the Next.js rules. A warning fails it. It must pass after every task. |
+| `npm test` | The code tests, run with Node's own test runner. So far: the secret encryption (section 7). |
 | `npm run company:create` | Creates a company and its first user (section 8). |
 | `npm run company:add-user` | Adds a user to a company (section 8). |
 | `npm run ai:check` | Development only. One tiny real AI call through the wrapper (section 12). It costs money. |
 | `npm run requirements:try` | Development only. Drafts one job's requirements without the queue (section 13). It costs money. |
-| `npm run mailbox:connect` | Development only. Gets the test mailbox's secret with one Allow click (section 7). |
-| `npm run mailbox:check` | Development only. Lists five emails from the test mailbox through the product's mailsift client (section 7). |
 
 All three `dev` commands restart their part when a file changes.
 
@@ -59,7 +58,7 @@ Redis is not started by any of these. It is a program installed on the machine t
 ### Settings
 
 - There is one `.env` file, at the repo root, for every part. `.env.example` lists every setting.
-- Most settings have a default. The three Supabase settings have none, and the API does not start without them. The two `NEXT_PUBLIC_SUPABASE_` settings have none either: the web app starts without them, but every page then shows "Sign-in is not set up". The mailbox settings have none and are needed only by the two mailbox scripts. The worker needs `SUPABASE_URL` and `SUPABASE_SECRET_KEY` too, because it saves the status of its work, and `OPENAI_API_KEY`, because it makes the AI calls; it does not start without the three. The API makes no AI call and starts without the key.
+- Most settings have a default. The three Supabase settings have none, and the API does not start without them. The two `NEXT_PUBLIC_SUPABASE_` settings have none either: the web app starts without them, but every page then shows "Sign-in is not set up". Four of the five mailbox settings have none, and the API does not start without them either (section 7). The worker needs `SUPABASE_URL` and `SUPABASE_SECRET_KEY` too, because it saves the status of its work, and `OPENAI_API_KEY`, because it makes the AI calls; it does not start without the three. The API makes no AI call and starts without the key.
 - A setting already present in the shell wins over the file. For example, `LOG_LEVEL=debug npm run dev:api`.
 - A setting is added by the task that first uses it.
 
@@ -76,10 +75,10 @@ Redis is not started by any of these. It is a program installed on the machine t
 | `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` | Web app (sign-in) | none. The same values as `SUPABASE_URL` and `SUPABASE_PUBLISHABLE_KEY` |
 | `OPENAI_API_KEY` | Worker, `ai:check`, `requirements:try` | none |
 | `AI_MODEL_REQUIREMENTS`, `AI_MODEL_CV_READ`, `AI_THINKING_REQUIREMENTS`, `AI_THINKING_CV_READ`, `AI_TIMEOUT_MS` | Worker, `ai:check`, `requirements:try` | `gpt-6-luna`, `gpt-6-luna`, `none`, `none`, `60000` |
-| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | The mailsift client (so far only through the mailbox scripts) | none |
-| `DEV_MAILBOX_REFRESH_TOKEN` | `mailbox:check` | none |
-| `MAILSIFT_URL` | The mailsift client (so far only through `mailbox:check`) | `http://127.0.0.1:3000/mcp` |
-| `MAILSIFT_SERVER_KEY` | The mailsift client (so far only through `mailbox:check`) | none |
+| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | API (the worker from task 22) | none |
+| `MAILSIFT_URL` | API (the worker from task 22) | `http://127.0.0.1:3000/mcp` |
+| `MAILSIFT_SERVER_KEY` | API (the worker from task 22) | none |
+| `MAILBOX_SECRET_KEY` | API (the worker from task 22) | none. Make one with `openssl rand -base64 32` |
 
 A bad setting stops the part at start with a message that names it, for example `API settings check failed. Fix these in the repo-root .env file or your shell: API_PORT (...)`.
 
@@ -102,14 +101,16 @@ Core is a workspace package: a folder in the repo that the API and the worker im
 - `WorkRunRepository` (`src/work-runs.repository.ts`): the only code that touches the `work_runs` table. See section 9.
 - `AiCallRepository` (`src/ai-calls.repository.ts`): the only code that touches the cost log table `ai_calls`. See section 12.
 - The AI wrapper (`src/ai/`): `createAiCaller`, the one door to the AI model; `AiCallError`; `aiEnvShape`, the AI settings; and the price list. See section 12.
-- The mailsift client (`src/mailbox/`): `createMailsiftClient`, the one door to a mailbox; `MailboxError`; and `mailboxEnvShape`, the Google and mailsift settings. See section 7.
+- The companies' mailboxes (`src/mailbox/`): `createCompanyMailboxes`, the one door to a company's mail, which is the mailsift client with the company's stored secret plugged in; `MailboxError` and `MailboxNotConnectedError`; and `mailboxEnvShape`, the five mailbox settings. See section 7.
+- `MailboxConnectionRepository` (`src/mailbox-connections.repository.ts`): the only code that touches the `mailbox_connections` table. See section 7.
+- The secret encryption (`src/secret-encryption.ts`): `encryptSecret` and `decryptSecret`. See section 7.
 - The work queues (`src/queue.ts`): the general class `WorkQueue`; for each of the two queues its name, the shape of its work item, the adding side for the API (`DemoQueue`, `RequirementsQueue`) and the running side for the worker (`createDemoWorker`, `createRequirementsWorker`); `NoMoreTriesError`, `isFinalFailure` and `isWorkerLost`; and `createQueueTroubleLogger`. See section 9.
 
 **Traps**
 
 - Production needs JavaScript. A service's own `tsc` build does not write core's JavaScript, so the production build must compile core too. This is an open point for task 53.
 - The web app does not use core. Core holds server-only code.
-- **The two database settings are not in the shared settings.** The mailbox scripts use the shared settings too and need no database, so they would stop without Supabase settings they never use.
+- **The two database settings are not in the shared settings.** The script that sends the test set uses the shared settings too and needs no database, so it would stop without Supabase settings it never uses.
 - `bullmq` and `ioredis` are listed in core's `package.json` only. The API and the worker reach them through core, so there is one version in one place.
 - A type error inside core is reported by the type check of the API and the worker as well, because they read core's source.
 
@@ -141,7 +142,7 @@ Every error answer has the same shape, so the web app handles them all the same 
 - **A failed database call** (`DatabaseError`): the log gets a "request failed" line with the table and action in fixed words we write, such as "tenant_members find by user", and the database's error code. The database's own wording can repeat the data that caused the error, so it is added in development only (`NODE_ENV=development`). The caller gets only "Internal server error" and the request ID.
 
 - **A body that cannot be read:** not valid JSON is answered 400 with the code `invalid_json`, and a body over the limit 413 with `body_too_large`. The reader's own message can repeat part of the body, so it is neither logged nor sent back.
-- **Something the API depends on cannot be reached** (`ServiceUnavailableError`, status 503): so far only the work queue, with the code `queue_unavailable`, when Redis is down. The request was fine, so the caller can try again.
+- **Something the API depends on cannot be reached** (`ServiceUnavailableError`, status 503): the work queue, with the code `queue_unavailable`, when Redis is down; and, while a mailbox is being connected, Google (`google_unreachable`) or mailsift (`mailbox_unreachable`). The request was fine, so the caller can try again.
 
 A reported error is found in the logs by its request ID.
 
@@ -208,6 +209,8 @@ A Next.js 16 app with React 19 and Tailwind 4, using the App Router and a `src` 
 - `src/components/job-list.tsx`, `job-form.tsx`, `subject-words-field.tsx`, `back-to-jobs.tsx`: the browser parts of the list and the form.
 - `src/components/job-frame.tsx`, `job-path.tsx`, `step-bar.tsx`, `job-landing.tsx`, `job-details.tsx`, `step-placeholder.tsx` and `src/lib/job-steps.ts`: a job's frame, the row of steps, the bar at the bottom, and the steps that need little (section 10).
 - `src/components/job-requirements.tsx`, `requirement-list.tsx`, `requirement-card.tsx`, `requirement-add.tsx`, `confirm-dialog.tsx` and `src/lib/use-ask-while.ts`: the requirements step (section 13).
+- `src/app/(dashboard)/settings/page.tsx` and `settings/mailbox/callback/page.tsx`: the Settings page and the page Google sends the browser back to (section 7).
+- `src/components/mailbox-settings.tsx`, `mailbox-return.tsx` and `src/lib/mailbox-connect.ts`: the mailbox section of Settings, the work of the return page, and the check value kept in local storage (section 7).
 - `src/components/auth-guard.tsx`: the guard.
 - `src/components/dashboard-shell.tsx`, `dashboard-nav.tsx`: the top bar with the page area below it, and the menu.
 - `src/components/me-context.tsx`: asks `/v1/me` once and shares the answer.
@@ -215,7 +218,7 @@ A Next.js 16 app with React 19 and Tailwind 4, using the App Router and a `src` 
 - `src/components/demo-work-panel.tsx`: temporary. The buttons and the list of runs of the home page's "Queue demo" section (section 9).
 - `src/lib/supabase.ts`: the one Supabase client for the browser.
 - `src/lib/api.ts`: the call helper.
-- `src/lib/styles.ts`: looks that more than one screen uses: the button, a link that looks like a button, and a form field.
+- `src/lib/styles.ts`: looks that more than one screen uses: the button, a link that looks like a button, a form field, and the two red buttons for something that removes or cuts off.
 
 ### Server part and browser part
 
@@ -268,11 +271,14 @@ Light mode only. The colours come from the NexRhino colour guide and are written
 | Cream `#F3EEE3` | The page background, the label on a button |
 | Purple `#B100CD` | Links, and the active menu item with the line under it. Never the border or outline of a button, a field or a card |
 | Light navy `#2B3D73` | Small, less important text, and a button under the mouse |
-| Red (Tailwind's own) | Error messages only |
+| Green (Tailwind's own) | It works: the "Connected" label of the mailbox. Kept also for a tick that is met |
+| Amber (Tailwind's own) | Not known: a connection that could not be checked. Kept also for a tick that is not clear |
+| Red (Tailwind's own) | Error messages, a state that needs repair ("Access ended"), and a button that removes something or cuts something off ("Disconnect"). Kept also for a tick that is not met |
 
 - The bar and the cards are white on the cream page.
 - Every button uses `BUTTON_CLASSES` from `src/lib/styles.ts` and adds only its own size. A link that takes the user to another page and should look like a button ("New job", "Back to jobs") uses `LINK_BUTTON_CLASSES`: the lighter navy under the mouse is written out there, because `enabled:` in the button's look only matches a real button. Every form field uses `FIELD_CLASSES`.
-- A status is a small outlined label in light navy (`StatusLabel` in `job-list.tsx`). Green, amber and red are not used yet; they are kept for the ticks.
+- A job's status is a small outlined label in light navy (`StatusLabel` in `job-list.tsx`). The state of the mailbox is a label with a dot in green, amber or red (`StateLabel` in `mailbox-settings.tsx`), since the user asked for the usual colours in task 21; the colour never stands alone, the words say the same.
+- A button that removes something or cuts something off is red: outlined on a page (`DANGER_OUTLINE_BUTTON_CLASSES`), filled as the "yes" of the confirm popup (`danger` on `ConfirmDialog`).
 - The font is Geist, loaded in `app/layout.tsx` with Next.js's font tool. It is downloaded when the app is built and served from our own site, so a user's browser never calls Google.
 - The guide and the live nexrhino.com differ in two places: the guide says purple buttons and the site has navy ones (we follow the site), and the site's navy is `#06173A` (we use the guide's).
 
@@ -314,7 +320,7 @@ Every screen calls the API through `apiFetch(path, init?)`, or a small function 
 
 ## 7. Mailbox (Gmail through mailsift)
 
-Nothing in the running product reads mail yet. What exists is the setup, the client that every later mail call goes through, and two scripts. The client is used so far only by the check script. Storing a company's mailbox secret and the Settings screen are task 21; listing a job's emails is task 22.
+A company connects its mailbox on the Settings screen, and the connection is tested each time that screen opens. Nothing else reads mail yet: listing a job's emails is task 22. What exists is the Google setup, the client every mail call goes through, and the connect flow with the encrypted secret.
 
 ### The chain
 
@@ -339,7 +345,7 @@ mailsift  --->  Gmail             read only
 
 `context` is `{ tenantId, traceId }`: the company, from the sign-in check or a checked work item, and the ID of the request or work item for the logs. Fetching one email (`get_email`) is added in task 26.
 
-**Where the secret comes from.** The client does not know. It is built with a function `getSecret(tenantId)` and calls it only at the moment a new pass is needed. The check script's function returns the test mailbox's secret from `.env`; from task 21 the product's function reads it from the database.
+**Where the secret comes from.** The client does not know. It is built with a function `getSecret(tenantId)` and calls it only at the moment a new pass is needed. The product's function reads the company's row and decrypts the secret; see "Connecting a company's mailbox" below. Nothing outside core builds the bare client: the API and the worker use `createCompanyMailboxes`.
 
 **The pass keeper (`pass.ts`).**
 
@@ -374,7 +380,52 @@ The client tries again by itself in one case only: mailsift says the pass is not
 
 **Log lines.** "mailbox pass made" once per new pass, and one "mailsift call" or "mailsift call failed" line per question, with the company's ID, the trace ID, the tool, the result word, how long it took and mailsift's own request ID (`mailsiftRequestId`, which is in mailsift's log too). Never a subject, a sender, a pass or a secret. Failures that are our own fault (`setup_wrong`, `bad_request`, `bad_answer`) are logged as errors, the others as warnings.
 
-**Not wired in yet.** The API and the worker do not build a client and do not ask for the mailbox settings (`mailboxEnvShape`), so both start without them. Task 21 adds it to the API, task 22 to the worker.
+**Forgetting a pass.** When a company's mailbox is connected anew or disconnected, the program that handled it throws away the pass it kept for that company (`forget`), so it does not go on reading with it.
+
+**Who uses it.** The API builds the companies' mailboxes at start and asks for the mailbox settings (`mailboxEnvShape`). The worker does not yet; task 22 adds it there.
+
+### Connecting a company's mailbox
+
+A company has one mailbox, and every user of the company may connect, reconnect and disconnect it, on the Settings screen (`/settings`). The row of a company in `mailbox_connections` says where it stands; no row means "not connected".
+
+**The flow of "Connect mailbox"**
+
+```
+Settings page   --->  API      POST /v1/mailbox/connect/start: the Google link and a check value
+browser         --->  Google   HR signs in to the mailbox and clicks Allow
+Google          --->  browser  back to /settings/mailbox/callback?code=...&state=...
+return page     --->  API      POST /v1/mailbox/connect/finish with the code
+API             --->  Google   swaps the code, with our client secret, for the mailbox secret
+API             --->  mailsift tries the secret: "which mailbox is this?"
+API             --->  database the secret, encrypted, in the company's row
+```
+
+1. **Start.** The API builds the link (`services/api/src/lib/google-oauth.ts`): our client ID, the one permission `gmail.readonly`, `access_type=offline` (give us a mailbox secret), `prompt=consent` (always show the Allow screen, because Google hands out a secret only then), the return address, and a random check value. When the company already has a mailbox, its address is in the link as a hint.
+2. **The check value** (Google's `state`) is kept by the browser, not by the API: the Settings page stores it in local storage with the time and the company before it leaves for Google (`apps/web/src/lib/mailbox-connect.ts`). The return page accepts an answer only when the value in the address is the stored one, not older than 10 minutes, and the same company is signed in; the value is removed the moment it is looked at. Without it, a link holding somebody else's one-time code would connect the company to that person's mailbox.
+3. **Google sends the browser to a page of the web app,** not to the API. A visit that Google starts carries no sign-in token, so the API could not know the company. The page hands the code to the API as a normal signed-in call.
+4. **Finish.** The API swaps the code for the mailbox secret, then tries the secret with a client of its own (`tryNewSecret` in core): a pass is made and mailsift is asked which mailbox it opens. Only a secret that works and can only read is saved.
+5. **The same address.** If the company already has a row, the address mailsift reports must be the row's address (capital letters do not count). Another address is answered 409 with the code `mailbox_address_differs`. A mailbox never changes by accident; to change it, it is disconnected first.
+6. **Saved.** The secret is encrypted and saved in the company's row; a reconnect replaces it in the same row. The API also forgets the pass it kept for the company.
+
+When a step after the swap refuses, the new secret is cancelled at Google again. Google's code works once, so after any failure HR starts again from Settings.
+
+**The encryption (`packages/core/src/secret-encryption.ts`)**, copied from InstantBot. AES-256-GCM, by our own code, before the secret reaches the database. The stored text is `v1:{iv}:{seal}:{text}`. The key is the setting `MAILBOX_SECRET_KEY`: 32 random bytes in base64, made with `openssl rand -base64 32`, never in git and never in the database. So a copy of the database opens no mailbox. One thing was added to the copied code: the text is tied to the company's ID, so a secret that ends up in another company's row does not decrypt there. Its tests are the repo's first: `npm test`.
+
+**The repository (`packages/core/src/mailbox-connections.repository.ts`)** has two reads that never mix. `find` is for screens and does not ask the database for the secret's column. `findSecret` gives the encrypted secret and nothing else. So no answer of the API can hold a secret by mistake.
+
+**Reading mail for a company (`packages/core/src/mailbox/company-mailboxes.ts`).** `createCompanyMailboxes` is the task 20 client with "read the company's row and decrypt the secret" plugged in as its `getSecret`. The API builds it once at start; the worker will from task 22. It also does one thing for every caller: when a mail call fails because Google no longer accepts the secret, the company's row is marked `reconnect_needed` with the time.
+
+**The live test.** Each time the Settings screen opens it shows the saved row at once, and then asks `POST /v1/mailbox/check`, which asks mailsift "which mailbox is this?". There is no button for it.
+
+| The test found | Label on the screen | The row |
+|---|---|---|
+| It works (`working`) | green "Connected" | A row wrongly marked as ended is put right |
+| Google no longer accepts the secret (`access_ended`) | red "Access ended", with "Reconnect" | Marked `reconnect_needed` |
+| Google or mailsift could not be asked (`could_not_check`) | amber "Not checked" | Not changed: our trouble says nothing about the mailbox |
+
+**"Disconnect"** (`DELETE /v1/mailbox`) asks first, in the confirm popup. It tells Google to cancel the secret, so our app loses its access there and leaves the list of apps in the owner's Google account, and then removes the row. It is safe to call twice: a second call finds no row and gives the same answer. Google saying "already cancelled or expired" is not an error, and when Google cannot be reached the row is removed all the same. Google comes first on purpose: if removing the row failed afterwards, a second "Disconnect" repairs it.
+
+The screen itself is `apps/web/src/components/mailbox-settings.tsx`: two columns, what Siftmerit does with the mailbox on the left, and the state with its buttons on the right.
 
 ### The Google project
 
@@ -387,42 +438,23 @@ Google lets a program read a mailbox only when the program is registered. The re
 | Publishing status | Testing | "In production" needs a home page and a privacy policy on a domain we own. |
 | Test users | the test mailbox | In "Testing" only listed addresses can click Allow. |
 | Permission | `gmail.readonly` only | mailsift refuses a pass that allows more than reading. |
-| Client | type "Desktop app", AI agent box empty | The connect script runs on our own machine. |
+| Client | type "Web application", AI agent box empty, with one authorized redirect URI: `http://localhost:3100/settings/mailbox/callback` | Google sends the browser back only to an address registered here, letter for letter. Each place the web app runs needs its own address in the list. The "Desktop app" client of task 5 is no longer used. |
 
 The client ID and client secret identify the app, not a mailbox. Google shows the client secret only once, when the client is created.
 
-### The two scripts
-
-Both are in `services/worker/src/scripts/` and are for the development machine only.
-
-**`npm run mailbox:connect`** gets the mailbox secret.
-
-1. It starts a tiny listener on `127.0.0.1`, on a free port.
-2. It prints a Google link. Open it, sign in as the test mailbox and click Allow.
-3. Google sends the browser back to the listener with a one-time code.
-4. The script swaps the code at Google for the mailbox secret and prints one line, `DEV_MAILBOX_REFRESH_TOKEN=...`, to paste into the root `.env`.
-
-**`npm run mailbox:check`** proves the chain. mailsift must be running first, in its own terminal, from its own folder:
-
-```
-npm run dev:env -- --http
-```
-
-The script builds the client with a function that returns the test mailbox's secret from `.env`, asks which mailbox it is, and prints the date, sender and subject of the five newest emails. Its last lines say how often the secret was asked for: once for the two questions, which shows that the second question used the pass of the first. It uses a stand-in company ID, because the test mailbox belongs to no company until task 21.
-
-Both scripts show their own output with plain prints, not the logger. A secret or an email subject must never go through the logger. The check script also shows the client's log lines, which hold IDs only.
-
-A third script in the same folder, `npm run test-set:send`, sends the emails of the test set. It is described in section 11.
-
 ### Traps
 
-- **The mailbox secret ends after 7 days** while the Google project is in "Testing". The check then says the secret has ended; run `npm run mailbox:connect` again and replace the line in `.env`.
+- **The mailbox secret ends after 7 days** while the Google project is in "Testing". Settings then shows "Access ended"; click "Reconnect" and sign in to the same mailbox.
+- **`redirect_uri_mismatch` at Google** means the return address differs from the one registered on the client, even by one letter or a slash. The API builds it from `CORS_ORIGIN` plus `/settings/mailbox/callback`.
+- **If `MAILBOX_SECRET_KEY` is lost or changed,** no stored secret can be read any more. The live test then says "Not checked" and logs an error; it does not mark the rows, because a wrong key on one server must not tell every company to reconnect. With a key that is really lost, each company disconnects and connects again.
+- **Another program keeps its own pass.** Forgetting a pass reaches only the program that handled the connect or disconnect. A second API or a worker keeps its pass until it ends, an hour at most; cancelling the secret at Google ends it sooner. Open for task 22, when the worker reads mail.
+- **The return page works its return out once.** In development React runs such code twice on purpose; the second run waits for the first one's result, because Google's code works once and the check value is taken out once.
+- **HR must come back in the same browser** that clicked "Connect mailbox", within 10 minutes. Any tab of it will do.
 - **A password change on the mailbox also ends the secret.** So does removing the app's access in the Google account.
 - **mailsift uses port 3000,** the port a new Next.js project picks by default. If another program holds it, mailsift stops at once with a clear error.
 - **mailsift is run from source,** not from its `dist` folder, which can be older than its code.
 - **Use `127.0.0.1`, not `localhost`, for mailsift.** It listens on `127.0.0.1` only.
 - **mailsift refuses a search with no filter** and allows a date range of at most 365 days.
-- **After a failed script, npm prints several lines starting with `npm error`.** The script's own message is the line above them.
 - **The list of a search has no attachment ID.** The client drops mailsift's `attachment_id` on purpose: Gmail gives a file a new ID on every read of its email, so an ID from a list is soon wrong. Task 26 reads the IDs fresh when it fetches an email.
 - **A value of the wrong kind is refused in plain words.** mailsift's MCP library answers a wrongly shaped question with text, not with its usual JSON refusal. The client reads that as `bad_request`.
 - **Gmail's "access refused" looks like a bad pass.** mailsift reports Gmail's 401 and 403 with the same word, `AUTH_TOKEN_INVALID`. So the client gets a new pass and asks once more, and `pass_refused` is marked "a second try can help".

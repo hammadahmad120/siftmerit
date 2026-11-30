@@ -23,7 +23,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import nodemailer from "nodemailer";
 import { z } from "zod";
-import { loadSendSettings } from "./mailbox-settings.js";
+import { loadSendSettings } from "./test-set-settings.js";
 
 // This file sits in services/worker/src/scripts, four folders below the repo root.
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../..");

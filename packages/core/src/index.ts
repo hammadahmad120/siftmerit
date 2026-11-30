@@ -32,16 +32,14 @@ export { createCompanyMailboxes, MailboxNotConnectedError } from "./mailbox/comp
 export type { CompanyMailboxes } from "./mailbox/company-mailboxes.js";
 export { MailboxError } from "./mailbox/errors.js";
 export type { MailboxErrorCode, MailboxErrorSource } from "./mailbox/errors.js";
-export { createMailsiftClient } from "./mailbox/mailsift-client.js";
 export type {
   ListedEmail,
   MailAttachmentType,
   MailboxProfile,
   MailSearch,
   MailSearchPage,
-  MailsiftClient,
 } from "./mailbox/mailsift-client.js";
-export type { GetMailboxSecret, MailCallContext } from "./mailbox/pass.js";
+export type { MailCallContext } from "./mailbox/pass.js";
 export { GOOGLE_TOKEN_URL, mailboxEnvShape } from "./mailbox/settings.js";
 export type { MailboxEnv } from "./mailbox/settings.js";
 export { JobCreateKeyUsedError, JobRepository } from "./jobs.repository.js";

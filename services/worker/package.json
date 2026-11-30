@@ -8,8 +8,6 @@
     "build": "tsc",
     "start": "node dist/index.js",
     "typecheck": "tsc --noEmit",
-    "mailbox:connect": "tsx src/scripts/mailbox-connect.ts",
-    "mailbox:check": "tsx src/scripts/mailbox-check.ts",
     "test-set:send": "tsx src/scripts/test-set-send.ts"
   },
   "dependencies": {
