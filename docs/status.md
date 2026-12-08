@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-11-30
+Last updated: 2026-12-08
 
 ## Now
 - **Current task:** none is open. Task 21 (connecting a company's mailbox) was finished on 2026-11-30, the same day as task 20. The next one is task 22 (list a job's emails through the queue), the next on the path of the demo.
@@ -57,3 +57,4 @@ Last updated: 2026-11-30
 ## Other work
 - 2026-11-13: Set up `CLAUDE.md`, `docs/status.md` and `docs/decisions.md`, and added the product flow and the technical plan to `docs/`.
 - 2026-11-16: Planning session. Agreed the task rules, cut the 22 tasks into 53, moved the queue to BullMQ on Redis, added tests and evals for the major items, and agreed how the test CV set is gathered. `docs/tech-plan.md`, `docs/decisions.md` and `CLAUDE.md` were updated to match.
+- 2026-12-04: `README.md` was rewritten (commit `87e1ada`): what works today, how the parts fit together, setup, running it, commands, the repo layout, the rules and the problems one may hit. No code changed.

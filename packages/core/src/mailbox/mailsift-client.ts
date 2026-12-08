@@ -58,8 +58,14 @@ const attachmentSchema = z.object({
 const listedEmailSchema = z.object({
   message_id: z.string().min(1),
   thread_id: z.string(),
-  /** ISO 8601. */
+  /** ISO 8601. The time the sender's mail program wrote into the email. It can be wrong. */
   date: z.string(),
+  /**
+   * ISO 8601. The time Gmail received the email. Gmail sets it and the sender
+   * cannot change it, so this is the one to use for "who applied first".
+   * Empty when Gmail gave none, which should not happen.
+   */
+  received_at: z.string(),
   from: z.string(),
   to: z.array(z.string()),
   subject: z.string(),
@@ -93,6 +99,13 @@ export type MailAttachmentType = "pdf" | "docx" | "txt" | "md" | "csv" | "html";
 export type MailSearch = {
   /** Words that must all be in the subject. */
   subject?: string;
+  /**
+   * Subject phrases of which at least one must match. Inside one phrase all
+   * words must be in the subject, in any order. mailsift cleans every phrase
+   * itself and joins them into one Gmail search, so several phrases cost one
+   * walk through the pages, not one each.
+   */
+  subject_any?: string[];
   /** `YYYY-MM-DD`. Emails on or after this day. */
   after?: string;
   /** `YYYY-MM-DD`. Emails before this day. */
@@ -318,6 +331,7 @@ export function createMailsiftClient(deps: {
     const values: Record<string, unknown> = {};
     const wanted: MailSearch = {
       subject: search.subject,
+      subject_any: search.subject_any,
       after: search.after,
       before: search.before,
       has_attachment: search.has_attachment,
