@@ -13,10 +13,10 @@ One repo with four parts, joined by npm workspaces. One `npm install` at the rep
 
 | Part | Folder | Name | What it does today |
 |---|---|---|---|
-| Web app | `apps/web` | `@siftmerit/web` | Sign-in and sign-out, a top bar with the menu and the company name around every signed-in page, a home page at `/`, and the job screens: the list at `/jobs`, the form at `/jobs/new` and a job's pages under `/jobs/<id>`, one per step of the job, inside one frame (section 10). The first step, the requirements, is built: HR lets the AI draft them, edits them on a board and confirms them (section 13). |
-| API | `services/api` | `@siftmerit/api` | Checks who is calling and which company they belong to. Addresses: `/v1/health`, `/v1/me`, `/v1/jobs` (create, list, get one; section 10), `/v1/jobs/:jobId/requirements` (the list; `POST .../draft` to start a draft; add, change and remove a requirement; `POST .../confirm` and `.../reopen`; section 13) and `/v1/demo-work` (`POST` starts a demo run, `GET` lists the last runs). Also holds the script that creates companies and users and two development commands for AI calls. |
-| Worker | `services/worker` | `@siftmerit/worker` | Keeps running, takes work items from the queue and runs them (section 9). There are two kinds: a demo item, and a requirements draft, which makes the product's first AI call (section 13). It also holds the mailbox scripts (section 7). |
-| Core | `packages/core` | `@siftmerit/core` | Shared code for the API and the worker: the logger, the settings loader, the database connection, the helper that keeps companies apart, the repositories for `jobs`, `job_requirements`, `work_runs` and `ai_calls`, the AI wrapper, the requirements draft and the work queues. |
+| Web app | `apps/web` | `@siftmerit/web` | Sign-in and sign-out, a top bar with the menu and the company name around every signed-in page, a home page at `/`, and the job screens: the list at `/jobs`, the form at `/jobs/new` and a job's pages under `/jobs/<id>`, one per step of the job, inside one frame (section 10). The first step, the requirements, is built (section 13), and so is the first half of the second, the search of the company's mailbox for a job's emails (section 14). In the first step HR lets the AI draft them, edits them on a board and confirms them (section 13). |
+| API | `services/api` | `@siftmerit/api` | Checks who is calling and which company they belong to. Addresses: `/v1/health`, `/v1/me`, `/v1/jobs` (create, list, get one; section 10), `/v1/jobs/:jobId/requirements` (the list; `POST .../draft` to start a draft; add, change and remove a requirement; `POST .../confirm` and `.../reopen`; section 13), `/v1/jobs/:jobId/emails` (a job's email list; `POST .../search` starts a mail search; section 14) and `/v1/mailbox` (the company's mailbox; section 7). Also holds the script that creates companies and users and two development commands for AI calls. |
+| Worker | `services/worker` | `@siftmerit/worker` | Keeps running, takes work items from the queue and runs them (section 9). There are two kinds: a requirements draft, which makes the product's AI call (section 13), and one page of a mail search, which reads a company's mailbox through mailsift (section 14). It also holds the script that sends the test set (section 11). |
+| Core | `packages/core` | `@siftmerit/core` | Shared code for the API and the worker: the logger, the settings loader, the database connection, the helper that keeps companies apart, the repositories for `jobs`, `job_requirements`, `job_emails`, `work_runs`, `ai_calls` and `mailbox_connections`, the AI wrapper, the requirements draft, the companies' mailboxes, the mail search and the work queues. |
 
 How they talk today:
 
@@ -30,9 +30,10 @@ API  --->  Redis                                adds a work item to the queue
 Worker  --->  Redis                             takes work items out and runs them
 Worker  --->  Supabase                          saves the status of each run, and the work's results
 Worker  --->  OpenAI                            the AI calls, through the wrapper in core
+API, Worker  --->  mailsift  --->  Gmail        mail, read only: the API tests a connection, the worker searches
 ```
 
-The API and the worker never talk to each other directly; the queue in Redis sits between them (section 9). Only the worker calls the AI model, always through the wrapper in core (section 12); the API never does. The mailbox is reached only by two development scripts (section 7); the API and the worker do not use it yet. The browser never reads the database: Supabase gives it a sign-in token, and every piece of data comes from the API.
+The API and the worker never talk to each other directly; the queue in Redis sits between them (section 9). Only the worker calls the AI model, always through the wrapper in core (section 12); the API never does. Mail is read only through mailsift, a separate small server, and only through one door in core (section 7): the API uses it to connect and test a company's mailbox, the worker to search it. The browser never reads the database: Supabase gives it a sign-in token, and every piece of data comes from the API.
 
 ## 2. Running it
 
@@ -41,7 +42,7 @@ Run from the repo root, each in its own terminal.
 | Command | What it starts |
 |---|---|
 | `npm run dev:api` | The API on port 4100. Health check: `http://localhost:4100/v1/health`. It does not start without the Supabase settings and the mailbox settings. |
-| `npm run dev:worker` | The worker. It listens to the queues, runs work items and saves their status. Redis must be running, and `OPENAI_API_KEY` must be set. |
+| `npm run dev:worker` | The worker. It listens to the queues, runs work items and saves their status. Redis must be running, and `OPENAI_API_KEY` and the mailbox settings must be set. For a mail search mailsift must be running too, in its own terminal, from its own folder: `npm run dev:env -- --http`. |
 | `npm run dev:web` | The web app on `http://localhost:3100`. |
 | `npm run typecheck` | The type check for all four parts. It must pass after every task. |
 | `npm run lint` | ESLint for the web app, with the Next.js rules. A warning fails it. It must pass after every task. |
@@ -58,7 +59,7 @@ Redis is not started by any of these. It is a program installed on the machine t
 ### Settings
 
 - There is one `.env` file, at the repo root, for every part. `.env.example` lists every setting.
-- Most settings have a default. The three Supabase settings have none, and the API does not start without them. The two `NEXT_PUBLIC_SUPABASE_` settings have none either: the web app starts without them, but every page then shows "Sign-in is not set up". Four of the five mailbox settings have none, and the API does not start without them either (section 7). The worker needs `SUPABASE_URL` and `SUPABASE_SECRET_KEY` too, because it saves the status of its work, and `OPENAI_API_KEY`, because it makes the AI calls; it does not start without the three. The API makes no AI call and starts without the key.
+- Most settings have a default. The three Supabase settings have none, and the API does not start without them. The two `NEXT_PUBLIC_SUPABASE_` settings have none either: the web app starts without them, but every page then shows "Sign-in is not set up". Four of the five mailbox settings have none, and neither the API nor the worker starts without them (section 7). The worker needs `SUPABASE_URL` and `SUPABASE_SECRET_KEY` too, because it saves the status of its work, and `OPENAI_API_KEY`, because it makes the AI calls; it does not start without them. The API makes no AI call and starts without the key.
 - A setting already present in the shell wins over the file. For example, `LOG_LEVEL=debug npm run dev:api`.
 - A setting is added by the task that first uses it.
 
@@ -75,10 +76,10 @@ Redis is not started by any of these. It is a program installed on the machine t
 | `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` | Web app (sign-in) | none. The same values as `SUPABASE_URL` and `SUPABASE_PUBLISHABLE_KEY` |
 | `OPENAI_API_KEY` | Worker, `ai:check`, `requirements:try` | none |
 | `AI_MODEL_REQUIREMENTS`, `AI_MODEL_CV_READ`, `AI_THINKING_REQUIREMENTS`, `AI_THINKING_CV_READ`, `AI_TIMEOUT_MS` | Worker, `ai:check`, `requirements:try` | `gpt-6-luna`, `gpt-6-luna`, `none`, `none`, `60000` |
-| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | API (the worker from task 22) | none |
-| `MAILSIFT_URL` | API (the worker from task 22) | `http://127.0.0.1:3000/mcp` |
-| `MAILSIFT_SERVER_KEY` | API (the worker from task 22) | none |
-| `MAILBOX_SECRET_KEY` | API (the worker from task 22) | none. Make one with `openssl rand -base64 32` |
+| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | API, worker | none |
+| `MAILSIFT_URL` | API, worker | `http://127.0.0.1:3000/mcp` |
+| `MAILSIFT_SERVER_KEY` | API, worker | none |
+| `MAILBOX_SECRET_KEY` | API, worker | none. Make one with `openssl rand -base64 32` |
 
 A bad setting stops the part at start with a message that names it, for example `API settings check failed. Fix these in the repo-root .env file or your shell: API_PORT (...)`.
 
@@ -97,14 +98,16 @@ Core is a workspace package: a folder in the repo that the API and the worker im
 - `forTenant(db, tenantId)` (`src/tenant-db.ts`): the one door to a company's rows. It adds the company filter by itself, and hands the company to a database function. See section 8.
 - `JobRepository` (`src/jobs.repository.ts`): the only code that touches the `jobs` table. See section 10.
 - `JobRequirementRepository` (`src/job-requirements.repository.ts`): the only code that touches the `job_requirements` table. See section 13.
+- `JobEmailRepository` (`src/job-emails.repository.ts`): the only code that touches the `job_emails` table. It adds and counts, and never changes or deletes. See section 14.
+- The mail search (`src/mail-search/search-page.ts`): `searchMailPage`, which asks the mailbox for one page of a job's emails and saves them; `mailSearchStart`, the first day a search asks for; and the limits of a search as named numbers. See section 14.
 - `draftRequirements` and `checkDraft` (`src/requirements/draft.ts`): the instructions, the check by code and the function that drafts one job's requirements. See section 13.
 - `WorkRunRepository` (`src/work-runs.repository.ts`): the only code that touches the `work_runs` table. See section 9.
 - `AiCallRepository` (`src/ai-calls.repository.ts`): the only code that touches the cost log table `ai_calls`. See section 12.
 - The AI wrapper (`src/ai/`): `createAiCaller`, the one door to the AI model; `AiCallError`; `aiEnvShape`, the AI settings; and the price list. See section 12.
-- The companies' mailboxes (`src/mailbox/`): `createCompanyMailboxes`, the one door to a company's mail, which is the mailsift client with the company's stored secret plugged in; `MailboxError` and `MailboxNotConnectedError`; and `mailboxEnvShape`, the five mailbox settings. See section 7.
+- The companies' mailboxes (`src/mailbox/`): `createCompanyMailboxes`, the one door to a company's mail, which is the mailsift client with the company's stored secret plugged in; `MailboxError`, `MailboxNotConnectedError` and `MailboxChangedError`; and `mailboxEnvShape`, the five mailbox settings. See section 7.
 - `MailboxConnectionRepository` (`src/mailbox-connections.repository.ts`): the only code that touches the `mailbox_connections` table. See section 7.
 - The secret encryption (`src/secret-encryption.ts`): `encryptSecret` and `decryptSecret`. See section 7.
-- The work queues (`src/queue.ts`): the general class `WorkQueue`; for each of the two queues its name, the shape of its work item, the adding side for the API (`DemoQueue`, `RequirementsQueue`) and the running side for the worker (`createDemoWorker`, `createRequirementsWorker`); `NoMoreTriesError`, `isFinalFailure` and `isWorkerLost`; and `createQueueTroubleLogger`. See section 9.
+- The work queues (`src/queue.ts`): the general class `WorkQueue`; for each of the two queues its name, the shape of its work item, the adding side (`RequirementsQueue`, `MailSearchQueue`) and the running side for the worker (`createRequirementsWorker`, `createMailSearchWorker`); `NoMoreTriesError`, `isFinalFailure` and `isWorkerLost`; and `createQueueTroubleLogger`. See section 9.
 
 **Traps**
 
@@ -124,7 +127,7 @@ The layout is routes -> controllers -> services -> repositories. A route names t
 
 1. **Request log.** Makes a request ID, attaches a logger that carries it (`req.log`), sends the ID back as the `x-request-id` header, and prints one "request finished" line when the answer has been sent.
 2. **CORS.** Tells browsers which web address may read the API's answers. See below. Right after it, a JSON body of at most 100 kilobytes is read into `req.body`. The largest thing sent is a job description, at most 20,000 characters, which can be 40 kilobytes or more in some scripts.
-3. **Routes.** Everything is under `/v1`. `/v1/health` needs no sign-in. Every other address has the two sign-in steps in front of it (see "Sign-in check" below). The three job addresses are in section 10. `POST /v1/demo-work` starts a demo run and answers 202, and `GET /v1/demo-work` lists the last runs; see section 9.
+3. **Routes.** Everything is under `/v1`. `/v1/health` needs no sign-in. Every other address has the two sign-in steps in front of it (see "Sign-in check" below). The three job addresses are in section 10, the requirements in section 13, a job's emails in section 14 and the mailbox in section 7.
 4. **Not found.** An unknown address becomes a normal "not found" error.
 5. **Error step.** Turns any error into a clean JSON answer.
 
@@ -186,12 +189,14 @@ A browser hides an answer from a page on another address unless the answering si
 The worker loads its settings, builds the logger with `service: "worker"` and starts listening to its queues, with one listener per queue. That listening is what keeps the program running. It has no web address; nothing calls it. It only takes work items out of Redis.
 
 - `src/index.ts` starts the listeners, puts the same three listeners on each through one function, `watch` (connected, connection trouble, a failed try), and handles the stop signals.
-- `src/handlers/` holds one file per kind of work. A handler is the work itself: `demo.handler.ts` and `requirements.handler.ts`.
+- `src/handlers/` holds one file per kind of work. A handler is the work itself: `requirements.handler.ts` and `mail-search.handler.ts`.
 - It builds one AI caller at start and hands it to the handlers that make AI calls. So it reads the AI settings and does not start without `OPENAI_API_KEY`.
+- It builds the companies' mailboxes at start too (section 7), for the mail search. So it reads the mailbox settings and does not start without them. Nothing is asked of Google or mailsift at start.
+- It also builds the adding side of the `mail-search` queue: the item of one page of a search queues the item of the next page.
 
 How an item is run, the clean stop and the traps are in section 9.
 
-The folder `src/scripts/` holds the mailbox scripts. They are tools a developer runs by hand, not part of the running worker, and they have their own settings file so the worker starts without any mailbox setting. See section 7.
+The folder `src/scripts/` holds the script that sends the test set (section 11). It is a tool a developer runs by hand, not part of the running worker, and it has its own settings file.
 
 ## 6. Web app (`apps/web`)
 
@@ -203,22 +208,23 @@ A Next.js 16 app with React 19 and Tailwind 4, using the App Router and a `src` 
 - `src/app/globals.css`: the colours and the font, written once.
 - `src/app/signin/page.tsx`: the sign-in page at `/signin`. It is the one page that needs no signed-in user.
 - `src/app/(dashboard)/layout.tsx`: puts the guard, and inside it the shell, around every page in the `(dashboard)` folder. A folder name in brackets is not part of the address.
-- `src/app/(dashboard)/page.tsx`: the home page at `/`, where a signed-in user lands. It holds a "Jobs" section.
+- `src/app/(dashboard)/page.tsx`: the home page at `/`, where a signed-in user lands. It holds a "Jobs" section and nothing else.
 - `src/app/(dashboard)/jobs/page.tsx`, `jobs/new/page.tsx`: the job list and the "New job" form (section 10).
 - `src/app/(dashboard)/jobs/[jobId]/layout.tsx` and the small `page.tsx` files beside it (`details`, `requirements`, `applications`, `reading`, `candidates`): the frame of one job and one page per step (section 10).
 - `src/components/job-list.tsx`, `job-form.tsx`, `subject-words-field.tsx`, `back-to-jobs.tsx`: the browser parts of the list and the form.
 - `src/components/job-frame.tsx`, `job-path.tsx`, `step-bar.tsx`, `job-landing.tsx`, `job-details.tsx`, `step-placeholder.tsx` and `src/lib/job-steps.ts`: a job's frame, the row of steps, the bar at the bottom, and the steps that need little (section 10).
 - `src/components/job-requirements.tsx`, `requirement-list.tsx`, `requirement-card.tsx`, `requirement-add.tsx`, `confirm-dialog.tsx` and `src/lib/use-ask-while.ts`: the requirements step (section 13).
+- `src/components/job-applications.tsx`: the applications step, which today is the mailbox search of a job (section 14).
+- `src/components/state-label.tsx`: the small coloured label with a dot that says how something stands ("Connected", "Searched"). The mailbox section and the applications step use it.
 - `src/app/(dashboard)/settings/page.tsx` and `settings/mailbox/callback/page.tsx`: the Settings page and the page Google sends the browser back to (section 7).
 - `src/components/mailbox-settings.tsx`, `mailbox-return.tsx` and `src/lib/mailbox-connect.ts`: the mailbox section of Settings, the work of the return page, and the check value kept in local storage (section 7).
 - `src/components/auth-guard.tsx`: the guard.
 - `src/components/dashboard-shell.tsx`, `dashboard-nav.tsx`: the top bar with the page area below it, and the menu.
 - `src/components/me-context.tsx`: asks `/v1/me` once and shares the answer.
 - `src/components/sign-in-form.tsx`, `sign-out-button.tsx`: the form and the button.
-- `src/components/demo-work-panel.tsx`: temporary. The buttons and the list of runs of the home page's "Queue demo" section (section 9).
 - `src/lib/supabase.ts`: the one Supabase client for the browser.
 - `src/lib/api.ts`: the call helper.
-- `src/lib/styles.ts`: looks that more than one screen uses: the button, a link that looks like a button, a form field, and the two red buttons for something that removes or cuts off.
+- `src/lib/styles.ts`: looks that more than one screen uses: the button, a link that looks like a button, a quiet outlined button, a form field, and the two red buttons for something that removes or cuts off.
 
 ### Server part and browser part
 
@@ -320,7 +326,7 @@ Every screen calls the API through `apiFetch(path, init?)`, or a small function 
 
 ## 7. Mailbox (Gmail through mailsift)
 
-A company connects its mailbox on the Settings screen, and the connection is tested each time that screen opens. Nothing else reads mail yet: listing a job's emails is task 22. What exists is the Google setup, the client every mail call goes through, and the connect flow with the encrypted secret.
+A company connects its mailbox on the Settings screen, and the connection is tested each time that screen opens. The worker reads the mailbox when it lists a job's emails (section 14). This section holds the Google setup, the client every mail call goes through, and the connect flow with the encrypted secret.
 
 ### The chain
 
@@ -341,7 +347,12 @@ mailsift  --->  Gmail             read only
 `createMailsiftClient({ env, getSecret, logger })` builds it. It starts at "we have a company's mailbox secret" and does everything after that. It offers two questions so far:
 
 - `getProfile(context)`: which mailbox this is. It also proves the whole chain.
-- `searchMail(context, search)`: one page of matching emails, newest first, at most 100: sender, date, subject, Gmail's short preview and the names of the attached files. Never the text of an email. The answer holds `next_page_token` for the next page.
+- `searchMail(context, search)`: one page of matching emails, newest first, at most 100: sender, the two times of an email, subject, Gmail's short preview and the names of the attached files. Never the text of an email. The answer holds `next_page_token` for the next page.
+
+Two things in a search come from changes made in mailsift for the mail search (its task 6.8):
+
+- **`subject_any`, a list of phrases.** An email matches when one phrase matches its subject; inside a phrase all words must be in the subject, in any order. mailsift cleans every phrase and builds one Gmail search, `(subject:(Senior Accountant) OR subject:(Accounts Officer))`. So several phrases cost one walk through the pages, an email that matches two phrases is read once, and nothing HR typed goes into a raw query. `subject` (one group of words) still exists.
+- **`received_at`, beside `date`.** `date` is the time the sender's mail program wrote into the email, from the sender's own clock. `received_at` is the time Gmail received it, which the sender cannot set. The client refuses an answer in which an email has no `received_at` field: a mailsift that was not restarted after the change gives `bad_answer`, not rows without the time.
 
 `context` is `{ tenantId, traceId }`: the company, from the sign-in check or a checked work item, and the ID of the request or work item for the logs. Fetching one email (`get_email`) is added in task 26.
 
@@ -380,9 +391,9 @@ The client tries again by itself in one case only: mailsift says the pass is not
 
 **Log lines.** "mailbox pass made" once per new pass, and one "mailsift call" or "mailsift call failed" line per question, with the company's ID, the trace ID, the tool, the result word, how long it took and mailsift's own request ID (`mailsiftRequestId`, which is in mailsift's log too). Never a subject, a sender, a pass or a secret. Failures that are our own fault (`setup_wrong`, `bad_request`, `bad_answer`) are logged as errors, the others as warnings.
 
-**Forgetting a pass.** When a company's mailbox is connected anew or disconnected, the program that handled it throws away the pass it kept for that company (`forget`), so it does not go on reading with it.
+**Forgetting a pass.** When a company's mailbox is connected anew or disconnected, the program that handled it throws away the pass it kept for that company (`forget`), so it does not go on reading with it. Another running program does not hear of it; see "The row is read before every mail call" below.
 
-**Who uses it.** The API builds the companies' mailboxes at start and asks for the mailbox settings (`mailboxEnvShape`). The worker does not yet; task 22 adds it there.
+**Who uses it.** The API and the worker each build the companies' mailboxes at start and ask for the mailbox settings (`mailboxEnvShape`). The API connects a mailbox and tests it; the worker searches it.
 
 ### Connecting a company's mailbox
 
@@ -413,7 +424,11 @@ When a step after the swap refuses, the new secret is cancelled at Google again.
 
 **The repository (`packages/core/src/mailbox-connections.repository.ts`)** has two reads that never mix. `find` is for screens and does not ask the database for the secret's column. `findSecret` gives the encrypted secret and nothing else. So no answer of the API can hold a secret by mistake.
 
-**Reading mail for a company (`packages/core/src/mailbox/company-mailboxes.ts`).** `createCompanyMailboxes` is the task 20 client with "read the company's row and decrypt the secret" plugged in as its `getSecret`. The API builds it once at start; the worker will from task 22. It also does one thing for every caller: when a mail call fails because Google no longer accepts the secret, the company's row is marked `reconnect_needed` with the time.
+**Reading mail for a company (`packages/core/src/mailbox/company-mailboxes.ts`).** `createCompanyMailboxes` is the task 20 client with "read the company's row and decrypt the secret" plugged in as its `getSecret`. The API and the worker each build it once at start. It does three things for every caller.
+
+- **The row is read before every mail call.** A pass lives up to an hour in the memory of each program, and a program does not hear of a "Disconnect" or a new connect that another program handled. So before a call the company's row in `mailbox_connections` is read, without the secret. With no row, the kept pass is thrown away and the call stops with `MailboxNotConnectedError`: nothing is asked of Google or mailsift. When the row's `connected_at` (the time Allow was clicked last) is not the one the kept pass was made for, the pass is thrown away and a new one is made from the secret that is stored now. "Disconnect" is a promise to stop reading, and this is what makes it hold at once in the worker too. It costs one small read in our database beside a call that takes seconds.
+- **A search can name the mailbox it expects.** `searchMail(context, search, { mailboxAddress })` runs only when the connected mailbox has that address (capital letters do not count) and throws `MailboxChangedError` otherwise. It is checked in the same read as above, so a mailbox changed a moment before the call is not missed. A job's email list belongs to one mailbox (section 14).
+- **Ended access is noted.** When a mail call fails because Google no longer accepts the secret, the company's row is marked `reconnect_needed` with the time.
 
 **The live test.** Each time the Settings screen opens it shows the saved row at once, and then asks `POST /v1/mailbox/check`, which asks mailsift "which mailbox is this?". There is no button for it.
 
@@ -447,14 +462,18 @@ The client ID and client secret identify the app, not a mailbox. Google shows th
 - **The mailbox secret ends after 7 days** while the Google project is in "Testing". Settings then shows "Access ended"; click "Reconnect" and sign in to the same mailbox.
 - **`redirect_uri_mismatch` at Google** means the return address differs from the one registered on the client, even by one letter or a slash. The API builds it from `CORS_ORIGIN` plus `/settings/mailbox/callback`.
 - **If `MAILBOX_SECRET_KEY` is lost or changed,** no stored secret can be read any more. The live test then says "Not checked" and logs an error; it does not mark the rows, because a wrong key on one server must not tell every company to reconnect. With a key that is really lost, each company disconnects and connects again.
-- **Another program keeps its own pass.** Forgetting a pass reaches only the program that handled the connect or disconnect. A second API or a worker keeps its pass until it ends, an hour at most; cancelling the secret at Google ends it sooner. Open for task 22, when the worker reads mail.
+- **Another program keeps its own pass, and does not read with it.** Forgetting a pass reaches only the program that handled the connect or disconnect. A second API or a worker still has its pass in memory, but it reads the company's row before every mail call and throws the pass away when the row is gone or newer.
 - **The return page works its return out once.** In development React runs such code twice on purpose; the second run waits for the first one's result, because Google's code works once and the check value is taken out once.
 - **HR must come back in the same browser** that clicked "Connect mailbox", within 10 minutes. Any tab of it will do.
 - **A password change on the mailbox also ends the secret.** So does removing the app's access in the Google account.
 - **mailsift uses port 3000,** the port a new Next.js project picks by default. If another program holds it, mailsift stops at once with a clear error.
 - **mailsift is run from source,** not from its `dist` folder, which can be older than its code.
 - **Use `127.0.0.1`, not `localhost`, for mailsift.** It listens on `127.0.0.1` only.
-- **mailsift refuses a search with no filter** and allows a date range of at most 365 days.
+- **mailsift refuses a search with no filter** and allows a date range of at most 365 days, counted from the first day asked for to today. A mail search never asks further back than 364 days (section 14).
+- **Gmail reads a plain date in a search as midnight on the west coast of the USA.** Google's page says so ("interpreted as midnight on that date in the PST timezone"). "From 1 Nov" starts at about noon on 1 Nov in the UAE and 1 pm in Pakistan, so a search for a job asks from one day before the posting date (section 14).
+- **mailsift never searches Spam or Trash.** It adds `-in:spam -in:trash` to every search, and nothing on our side can switch that off. The Applications page tells HR to look in Spam.
+- **mailsift's file filter knows `pdf` and `docx`, not the old `.doc`.** An email whose only file is a `.doc` is not found by a search with that filter.
+- **mailsift runs from source and does not reload.** After a change in the mailsift repo it must be restarted, or it goes on answering with the old code.
 - **The list of a search has no attachment ID.** The client drops mailsift's `attachment_id` on purpose: Gmail gives a file a new ID on every read of its email, so an ID from a list is soon wrong. Task 26 reads the IDs fresh when it fetches an email.
 - **A value of the wrong kind is refused in plain words.** mailsift's MCP library answers a wrongly shaped question with text, not with its usual JSON refusal. The client reads that as `bad_request`.
 - **Gmail's "access refused" looks like a bad pass.** mailsift reports Gmail's 401 and 403 with the same word, `AUTH_TOKEN_INVALID`. So the client gets a new pass and asks once more, and `pass_refused` is marked "a second try can help".
@@ -486,15 +505,17 @@ The API makes one client with each (`src/lib/supabase.ts`): the secret one for a
 const company = forTenant(db, tenantId);
 
 company.select("jobs", "id, title").eq("id", jobId).maybeSingle();  // filter added inside
+company.count("job_emails").eq("job_id", jobId);                     // filter added inside
 company.insert("jobs", { title, description });                      // company set inside
+company.insertNew("job_emails", rows, "job_id,message_id");          // company set inside
 company.update("jobs", { status: "open" }).eq("id", jobId);          // filter added inside
 company.delete("jobs").eq("id", jobId);                              // filter added inside
 ```
 
 - Each function gives back the Supabase library's own query, so the caller goes on with `.eq(...)`, `.order(...)` or `.single()` as usual. A filter added later only narrows the result; it cannot widen it past the company.
-- `insert` sets `tenant_id` itself, whatever the values say. `update` refuses a change that sets `tenant_id`, and an empty company ID is refused at once.
-- The tables it may reach are a fixed list in that file, `TenantTable`: `ai_calls`, `job_requirements`, `jobs` and `work_runs`. A new table with company data adds its name there, and its repository uses the helper for every query.
-- A fifth door, `call`, runs a database function and always hands it the company as `p_tenant_id`, whatever the arguments say. The functions it may run are a second fixed list, `TenantFunction`. See "Database functions" below.
+- `insert` and `insertNew` set `tenant_id` themselves, whatever the values say. `insertNew` adds several rows and skips every row that would break the table's "only once" rule, so adding the same rows twice adds them once; the columns of that rule are named in the call. `count` counts a company's rows without fetching them. `update` refuses a change that sets `tenant_id`, and an empty company ID is refused at once.
+- The tables it may reach are a fixed list in that file, `TenantTable`: `ai_calls`, `job_emails`, `job_requirements`, `jobs`, `mailbox_connections` and `work_runs`. A new table with company data adds its name there, and its repository uses the helper for every query.
+- One more door, `call`, runs a database function and always hands it the company as `p_tenant_id`, whatever the arguments say. The functions it may run are a second fixed list, `TenantFunction`. See "Database functions" below.
 - Every repository function takes the company's ID as its first argument. In the API that ID comes from the sign-in check; in the worker from a work item that passed its shape check.
 - `tenants` and `tenant_members` are not reached through it. They are the company itself and the lookup that finds a user's company, so there is no company filter to add.
 
@@ -565,14 +586,14 @@ There are two queues.
 
 | Queue | An item is | Tries | At the same time |
 |---|---|---|---|
-| `demo` | Pretend work, to prove the path and the failure cases | 3, waits of 2 and 4 seconds | 1 |
 | `requirements` | One requirements draft for one job (section 13) | 3, waits of 2 and 4 seconds | 5 |
+| `mail-search` | One page of one mail search for one job (section 14) | 3, waits of 5 and 10 seconds | 5 |
 
 Each kind of work gets its own queue, because a queue hands out its items in the order they arrived and has its own setting for how many run at the same time. A draft that HR is watching must not wait behind hundreds of CVs.
 
 "At the same time" (BullMQ's `concurrency`) is how many items one worker program works on at the same moment. It is one program and one thread: a draft spends nearly all its time waiting for the AI service's answer, so the worker can wait for five answers as easily as for one. It fetches a sixth item only when one of the five is finished.
 
-Everything with "demo" in its name is removed in task 22; the table, the repository and the failure handling stay.
+Until task 22 there was a third queue, `demo`, with pretend work that showed the path and the failure cases on the home page (tasks 9 and 10). It was removed when the first real mail work came into the queue. What it proved is still how every queue behaves, and is described below.
 
 ### How a handler tells the queue how it went
 
@@ -590,16 +611,28 @@ The item's state in Redis and the run's row in Postgres are two records with two
 
 ### The path of one click
 
-1. The browser sends `POST /v1/demo-work`.
-2. The API closes this company's demo runs that have not changed for 10 minutes (see "Stuck runs").
+The same eight steps hold for every kind of work. Here for a requirements draft:
+
+1. The browser sends `POST /v1/jobs/<id>/requirements/draft`.
+2. The API closes this job's draft runs that have not changed for 5 minutes (see "Stuck runs").
 3. The API adds a row to `work_runs` with the status `waiting`. The database makes the row's ID.
-4. The API queues an item: `{ workRunId, tenantId, requestId, mode }`.
+4. The API queues an item: `{ workRunId, tenantId, jobId, requestId }`.
 5. The API answers 202 ("accepted, not done yet") with the run. It does not wait for the work.
 6. The worker takes the item, checks its shape, and updates the row: `running`, try 1.
-7. Two seconds later it updates the row: `done`.
-8. The page asks `GET /v1/demo-work` every 2 seconds while a run is unfinished, and shows each change.
+7. When the work is finished it updates the row: `done`.
+8. The page asks the API every 3 seconds while a run is unfinished, and shows each change.
 
 If step 4 fails because Redis is down, the API marks the row `failed` with the error `queue_unavailable` and answers 503. The row is saved before the item is queued so that a run can never be working without a row; this fix-up is the other half of that order.
+
+### A run made of several items
+
+A mail search is the first run with more than one item: one item per page of mailsift's answer, each queued by the one before it (section 14). Three things differ from a run with one item.
+
+- **The next item is queued by the worker,** not by the API. So the worker builds the adding side of that queue too. The run goes back to `waiting` between two items (`markWaitingForNextItem`), and `running` again when the next one starts.
+- **An item gets its own ID in the queue:** the run's ID and the page number, `<run ID>-page-<number>`. The queue holds an ID once. Adding a second item under an ID it still knows, waiting, running or among the finished ones it keeps, adds nothing (tried on 2026-12-08). So an item that runs a second time after it queued the next one does not start a second chain.
+- **"Mark running" does not compare try numbers** (`markItemRunning`). Each item counts its tries from 1, so the first try of page 2 would look older than a second try of page 1. `attempt` on the row is the try of the item that runs now.
+
+Every one of these calls changes the row, so its `updated_at` moves on. That is how a run that is still working is told from one that is stuck.
 
 ### The status of a run
 
@@ -622,29 +655,31 @@ waiting  --->  running  --->  done
 | `worker_lost` | The worker running it died twice and the queue gave up |
 | `timed_out` | The run did not change for too long and was closed |
 
+Each kind of work adds its own words: the draft's are in section 13, the mail search's in section 14. A run that ended well can also carry a `note`, a fixed word for something HR should know; the only one today is `list_capped` (section 14).
+
 - **A run that is `done` or `failed` is never changed again.** Every update in `WorkRunRepository` applies only to an unfinished row, and answers whether a row was changed. A late update, for example from an item that ran twice, changes nothing.
 - **An older try cannot write over a newer one.** "Mark running" applies only when its try number is not lower than the row's.
 - **A handler asks first, then works.** If "mark running" answers that the run is finished or gone, the worker skips the item. That is what makes a handler safe to run twice.
 
 ### The five cases
 
-The demo panel has one button for each.
+They were first seen with the demo of tasks 9 and 10, which had one button for each. The behaviour is the queue's own and holds for every kind of work.
 
-**Retry, then success ("Fail once").** An item whose handler throws is tried again after a wait: three tries in all, with waits of 2 and then 4 seconds. The handler itself moves the row back to `waiting` before it hands the error to the queue, so the row is right before the next try is planned.
+**Retry, then success.** An item whose handler throws is tried again after a wait: three tries in all, with waits of 2 and then 4 seconds. The handler itself moves the row back to `waiting` before it hands the error to the queue, so the row is right before the next try is planned.
 
-**The retry limit ("Always fail").** After the third failed try the handler marks the row `failed` with `work_failed`. The item goes to BullMQ's failed list and is not tried again. A new click starts a fresh run.
+**The retry limit.** After the third failed try the handler marks the row `failed` with `work_failed`. The item goes to BullMQ's failed list and is not tried again. A new click starts a fresh run.
 
-**A delayed item ("Run in 20 seconds").** The item is kept aside for 20 seconds before any worker may take it. The row says `waiting` until then.
+**A delayed item.** An item can be added with a delay (`delayMs`); it is then kept aside for that long before any worker may take it, and the row says `waiting` until then. No kind of work uses a delay today.
 
-**A killed worker ("Slow").** A worker holds a 30-second lock on the item it runs and renews it while it lives. A killed worker stops renewing. The item is taken back and run again, by any worker, about a minute later: the lock must run out, and the check for stuck items runs every 30 seconds. This does not count as a try. It is allowed once. If the item's worker dies a second time, the next worker to pick the item up is told it failed, without running the handler, and marks the row `failed` with `worker_lost`.
+**A killed worker.** A worker holds a 30-second lock on the item it runs and renews it while it lives. A killed worker stops renewing. The item is taken back and run again, by any worker, about a minute later: the lock must run out, and the check for stuck items runs every 30 seconds. This does not count as a try. It is allowed once. If the item's worker dies a second time, the next worker to pick the item up is told it failed, without running the handler, and marks the row `failed` with `worker_lost`.
 
-**Duplicates (any button, clicked twice).** A rule in the database allows only one unfinished run of a kind: per company for a run that belongs to no job (the demo), per job for a run that belongs to one (a requirements draft). Two jobs of one company can be drafted at the same moment, the same job never twice. The second click's row is refused, so no second row, no second ID and no second item exist, and the API answers 409 with the code `already_queued`. It is a database rule and not a check in our code, because two clicks at the same moment would both pass a check; the database lets only one row in.
+**Duplicates.** A rule in the database allows only one unfinished run of a kind: per job for a run that belongs to a job (a requirements draft, a mail search), per company for a run that belongs to none (no kind of work today). Two jobs of one company can be drafted or searched at the same moment, the same job never twice. The second click's row is refused, so no second row, no second ID and no second item exist. A draft answers 409 with the code `already_drafting`; a mail search answers 200 with the search that is running (section 14).
 
 ### Stuck runs
 
-If a worker dies and no worker ever comes back, nothing updates the row, and it says `running` for ever. With the duplicate rule that would also block the company's next run. So before a new run is added, the API closes that company's unfinished runs of the same kind that have not changed for 10 minutes: `failed`, with the error `timed_out`. For a requirements draft it is that job's runs, after 5 minutes.
+If a worker dies and no worker ever comes back, nothing updates the row, and it says `running` for ever. With the duplicate rule that would also block the job's next run. So before a new run is added, the API closes that job's unfinished runs of the same kind that have not changed for 5 minutes: `failed`, with the error `timed_out`. The 5 minutes are the same for a requirements draft and a mail search, each as its own named number.
 
-This only happens when someone starts a new run. A check that runs by itself is an open point for task 22, and real work will pick its own time limit.
+This only happens when someone starts a new run: HR's click on "Try again" does the cleaning. A work item of the closed run that wakes up later finds its run closed and does nothing. A check that runs by itself is an open point for task 46, the first work that starts without a click.
 
 ### Who learns that a try failed
 
@@ -655,28 +690,28 @@ The worker's `failed` event fires after **every** failed try, not only the last.
 
 ### The rules an item follows
 
-- **IDs only.** An item holds its run's ID, the company ID and the API's request ID, never names or text. It is saved in Redis and its fields are written to the logs. This is a rule for all code in `CLAUDE.md`. The demo's `mode` is one fixed word from a list and goes away with the demo.
+- **IDs only.** An item holds its run's ID, the company ID and the API's request ID, never names or text. It is saved in Redis and its fields are written to the logs. This is a rule for all code in `CLAUDE.md`. One thing travels beside the IDs: the item of a mail search page carries its page number and Gmail's mark for that page, a random code made by Gmail that holds no email text, name or contact detail.
 - **The company ID comes from the signed-in user,** never from the request.
-- **The shape is defined once per queue,** as a zod shape in core (`demoWorkItemSchema`, `requirementsWorkItemSchema`). The API builds an item from it and the worker checks every item against it before running it, because an item comes from Redis, not from our own memory.
+- **The shape is defined once per queue,** as a zod shape in core (`requirementsWorkItemSchema`, `mailSearchWorkItemSchema`). The API builds an item from it and the worker checks every item against it before running it, because an item comes from Redis, not from our own memory.
 - **Every log line about an item carries four IDs:** the work item ID, the run ID, the request ID and the company ID. The request ID is the one the API logged for the click.
 - **Finished items are cleaned up in Redis.** The last 1,000 done and 5,000 failed are kept.
 
 ### The two sides
 
-**The adding side (the class `WorkQueue`, used by the API)** must never make a web request wait. `DemoQueue` and `RequirementsQueue` are that class with a name and a retry setting.
+**The adding side (the class `WorkQueue`)** must never make a web request wait. `RequirementsQueue` and `MailSearchQueue` are that class with a name and a retry setting. The API uses both; the worker uses the second, to queue the next page of a search.
 
-- It is created once, when the API starts, with `enableOfflineQueue: false`: when Redis goes away, adding fails at once.
+- It is created once, when the program starts, with `enableOfflineQueue: false`: when Redis goes away, adding fails at once.
 - It keeps its own "ready" mark and refuses to add until its first connection is made. Without the mark, a queue created while Redis is down keeps the add waiting until Redis comes up.
 - A refused add throws `QueueUnavailableError`, which the API's service turns into a 503.
 - So the API starts even when Redis is stopped, and the queue starts working by itself when Redis comes up.
 
-**The running side (`createDemoWorker` and `createRequirementsWorker`, used by the worker)** waits patiently. When Redis cannot be reached it keeps trying and carries on when Redis is back. The demo side runs one item at a time, the requirements side five.
+**The running side (`createRequirementsWorker` and `createMailSearchWorker`, used by the worker)** waits patiently. When Redis cannot be reached it keeps trying and carries on when Redis is back. Each runs five items at a time.
 
 Both sides report connection errors through `createQueueTroubleLogger`, which logs one line and then stays quiet for 30 seconds.
 
 ### The clean stop
 
-Ctrl+C sends the worker a signal (SIGINT). A restart after a file change, or a hosting service stopping the program, sends another (SIGTERM). On either the worker takes no new item on any queue, lets the running items finish, and then ends. An item still waiting stays in Redis for the next worker. A second signal ends the worker at once.
+Ctrl+C sends the worker a signal (SIGINT). A restart after a file change, or a hosting service stopping the program, sends another (SIGTERM). On either the worker takes no new item on any queue, lets the running items finish, closes its adding side of the `mail-search` queue (after the items, because a page that is finishing may still queue the next one), and then ends. An item still waiting stays in Redis for the next worker. A second signal ends the worker at once.
 
 A clean stop is not a kill. To see the killed-worker case the worker must be ended hard. From the repo root, this ends every process of `npm run dev:worker`:
 
@@ -695,18 +730,20 @@ Looking inside with `redis-cli`, which comes with Redis:
 | Command | Shows |
 |---|---|
 | `redis-cli ping` | `PONG` when Redis is running |
-| `redis-cli zcard bull:demo:completed` | How many items are done |
-| `redis-cli zcard bull:demo:failed` | How many failed |
-| `redis-cli llen bull:demo:wait` | How many are waiting |
-| `redis-cli zcard bull:demo:delayed` | How many are kept aside: delayed, or waiting for their next try |
-| `redis-cli hgetall bull:demo:1` | Item 1: its data, its settings and its times |
+| `redis-cli zcard bull:mail-search:completed` | How many items of the mail search queue are done |
+| `redis-cli zcard bull:mail-search:failed` | How many failed |
+| `redis-cli llen bull:mail-search:wait` | How many are waiting |
+| `redis-cli zcard bull:mail-search:delayed` | How many are kept aside: delayed, or waiting for their next try |
+| `redis-cli hgetall bull:mail-search:<run ID>-page-1` | One item: its data, its settings and its times |
+
+The keys of the requirements queue start with `bull:requirements:`; its items have numbers as IDs. Keys that start with `bull:demo:` are leftovers of the removed demo and can be deleted: `redis-cli --scan --pattern 'bull:demo:*' | xargs -r redis-cli del`.
 
 ### Traps
 
 - **The page says "The work queue cannot be reached":** Redis is not running. Check with `redis-cli ping`, and start it with `sudo systemctl start redis-server`.
 - **A run stays on "waiting":** the worker is not running, or the item is delayed, or it waits for its next try. An item waits in Redis and is run as soon as a worker can take it.
 - **A run stays on "running" for about a minute after the worker was killed:** that is the lock running out. It is not stuck.
-- **The page says "A demo run is already waiting or running":** one run at a time per company. If a run really is stuck, it is closed 10 minutes after its last change, at the next click.
+- **A search or a draft seems to do nothing after a click:** one run at a time per job. If a run really is stuck, it is closed 5 minutes after its last change, at the next click.
 - **Never log a field of an item before the item passed the shape check.** An item with the wrong shape can hold anything in a field named `tenantId`. The work item's own ID, given by the queue, is always safe.
 - **Do not update the row from the `failed` event when the handler can do it.** The event is not waited for, so its update can arrive after the next try has started.
 - **`attemptsMade` is the number of tries that already failed.** In the handler the current try is `attemptsMade + 1`; in the `failed` event it already counts the try that just failed.
@@ -715,9 +752,9 @@ Looking inside with `redis-cli`, which comes with Redis:
 - **A read that only counts rows can hide a missing table.** With the Supabase library, `select(..., { head: true })` on a table that does not exist came back with no error and an empty count. Read one row to be sure.
 - **Redis saves to disk only from time to time.** A crash of the machine can lose the items added since the last snapshot. Fine for development; for production see the open points in [decisions.md](decisions.md).
 - **A handler that returns has told the queue "completed", whatever the run's row says.** The requirements handler returns after it marked a run failed for an empty list, because there is nothing to try again. Look at the row in Postgres, not at the queue, to know how a run ended.
-- **Until the SQL file `20261125140000_work_runs_job.sql` is applied, every read of `work_runs` fails,** because the repository asks for the column `job_id`.
+- **Until the SQL file `20261208120000_job_emails.sql` is applied, every read of `work_runs` and of `jobs` fails,** because the repositories ask for the columns `note` and `mailbox_address`.
 - **Items are handed out in the order they arrived.** One company's 200 items stand in front of another company's 5. Taking turns needs more than small items; it is an open point for task 30.
-- **This Redis is shared by everything on the machine that points at port 6379.** Another project using it with a queue also named `demo` would mix its items with ours. Nothing else uses it today.
+- **This Redis is shared by everything on the machine that points at port 6379.** Another project using it with a queue of the same name as one of ours would mix its items with ours. Nothing else uses it today.
 
 ## 10. Jobs
 
@@ -739,7 +776,7 @@ A job is one hiring job of a company: a title, the job description, the subject 
 | `created_by` | The user who created the job. Empty when that account was deleted |
 
 - **Status.** A new job is a `draft`: its requirements are not confirmed yet. `open` is set when HR confirms them, and the job goes back to `draft` when HR opens them for editing again (section 13). `closed` is set when HR closes the job (task 48). What is running at the moment, such as "reading 120 of 200", is not a job status; that is read from `work_runs`.
-- **Subject words.** One phrase is enough. Inside a phrase all its words must be in the subject, in any order (mailsift sends Gmail `subject:(Senior Accountant)`). A second phrase is for applicants who use other words for the same job. Picking an email that matches any one phrase is built in task 22.
+- **Subject words.** One phrase is enough. Inside a phrase all its words must be in the subject, in any order (mailsift sends Gmail `subject:(Senior Accountant)`). A second phrase is for applicants who use other words for the same job. A mail search lists an email that matches any one phrase, in one search (section 14).
 - **Two "allowed once" rules.** `(tenant_id, create_key)` is the one-time key. `(tenant_id, id)` looks pointless, since an ID is unique by itself; it exists so that a later table can point at a job together with its company, and the database then refuses a row that names one company and another company's job.
 - Columns that later steps need (when the mailbox was last checked, when the job was closed) are added by the tasks that first use them.
 
@@ -788,7 +825,7 @@ A job is worked on in steps: Job, Requirements, Applications, CV reading, Candid
 /jobs/<id>               sends HR on to the step the job is at
 /jobs/<id>/details       the "Job" step: the description and the subject words
 /jobs/<id>/requirements  step 1 (section 13)
-/jobs/<id>/applications  step 2, not built yet
+/jobs/<id>/applications  step 2: the mailbox search is built (section 14), the subject groups are not
 /jobs/<id>/reading       step 3, not built yet
 /jobs/<id>/candidates    step 4, not built yet
 ```
@@ -799,7 +836,7 @@ A job is worked on in steps: Job, Requirements, Applications, CV reading, Candid
 - **The row of steps** (`job-path.tsx`) shows what is done (a tick), which step the job is at (a purple number) and what is locked. Done steps and the job's own step are links. The step on the screen has a soft ring around its marker and a dark, heavy name.
 - **The bar at the bottom** (`step-bar.tsx`) is fixed to the bottom of the window. Left: "Back". Middle: one line, a count or the reason the button is off. Right: the step's own action, named for what it does ("Confirm requirements"), or "Next" on a step that is already done. Every step puts the bar at the end of its content and hands it its action; the bar works out "Back" and "Next" itself.
 - **Four rules.** The button says what it does, because finishing a step changes the job. "Back" only looks and never undoes. Opening a job lands on the step it is at. The step is part of the address, so a reload stays on it and the browser's back button works.
-- **A step with no screen yet** shows `step-placeholder.tsx`: what the step will do, and either what unlocks it or that it is not built.
+- **A step with no screen yet** shows `step-placeholder.tsx`: what the step will do, and either what unlocks it or that it is not built. A step that is built shows the same placeholder while it is locked: the Applications page of a job whose requirements are not confirmed.
 
 ### Traps
 
@@ -1107,3 +1144,144 @@ It runs `draftRequirements` directly, without the queue, saves the list and prin
 - **Capital letters are folded by JavaScript for the AI's draft and by Postgres for the rule in the database.** For nearly every text the two agree. Where they do not, the swap of a drafted list fails with a database error and the run ends as `work_failed`.
 - **A job description is not masked.** It is not CV text.
 - **A job cannot be edited yet,** so a wrong description means a new job.
+
+## 14. A job's emails: the mail search
+
+The first half of step 2 of a job, "Applications". For an open job the worker searches the company's mailbox and saves one row per email in `job_emails`. The page shows how the search stands and the total. Grouping the emails by subject and letting HR pick the groups are the next tasks (23 and 24), on the same page.
+
+No AI is used. Mail is found by code.
+
+### The table
+
+`job_emails` is the one list of emails of a job. Every later step works on its rows: the groups are counted from them, HR's pick will be a mark on them, and the worker will fetch an email by the ID kept here.
+
+| Column | Holds |
+|---|---|
+| `tenant_id`, `job_id` | The company and the job. The job must be a job of the same company |
+| `message_id` | Gmail's ID of the email. It exists only in the mailbox the email was listed from |
+| `subject` | The subject, cut at 1,000 characters |
+| `sender` | As Gmail gives it, such as `Ali Khan <ali@example.com>`, cut at 500 characters |
+| `received_at` | When Gmail received the email. Not the time the sender's program wrote |
+| `listed_at` | When our search saved the row |
+
+- **Never kept:** the email's text, Gmail's short preview, the files or their names.
+- **The same email once per job.** That is a rule of the table (`job_emails_once_per_job`), and the insert skips a row that is already there.
+- **A search only adds.** Nothing changes or deletes a row, and the database gives the server no right to: `service_role` may read and add, nothing else. A later task that marks a row gets the right to change.
+- Rows of groups HR will not pick stay too. Otherwise the next search would add the same emails again as new.
+- Deleting a job removes its rows.
+
+Two columns on other tables belong to the search: `jobs.mailbox_address` (the mailbox a job's list came from, empty until the first rows are saved) and `work_runs.note` (`list_capped` when a search stopped at its limit).
+
+### The pieces
+
+| Piece | Where | Its job |
+|---|---|---|
+| `JobEmailRepository` | `packages/core/src/job-emails.repository.ts` | `addNew` adds a page of emails and answers how many were new; `countForJob` |
+| `searchMailPage`, `mailSearchStart` and the limits | `packages/core/src/mail-search/search-page.ts` | One page: build the search, ask the mailbox, tidy and save the rows |
+| `MailSearchQueue`, `createMailSearchWorker` | `packages/core/src/queue.ts` | The queue `mail-search` |
+| `runMailSearchWorkItem` | `services/worker/src/handlers/mail-search.handler.ts` | The work item of one page: keeps the run in step, queues the next page or finishes |
+| `JobEmailService` | `services/api/src/services/job-email.service.ts` | What the page is shown, and when a search may start |
+| `JobApplications` | `apps/web/src/components/job-applications.tsx` | The page |
+
+### What a search asks for
+
+| Part | Value | Why |
+|---|---|---|
+| Subject | `subject_any`: the job's subject phrases | One search for all phrases (section 7) |
+| From | One day before the job's posting date, and never further back than 364 days from today | Gmail reads a plain date as midnight in America, so "from the posting date" would lose that morning; mailsift refuses more than 365 days |
+| Files | `attachment_types: pdf, docx` | An applicant sends the CV as a PDF or a Word file. An email with a `.doc`, only a link, or no file is not listed |
+| Page | 100 emails, newest first | The most mailsift gives. Our code sorts by `received_at` when it reads the rows |
+
+Spam and Trash are never searched (mailsift's own rule), and the page tells HR so.
+
+The limits are named numbers in `search-page.ts`: `MAIL_SEARCH_PAGE_SIZE` (100), `MAIL_SEARCH_MAX_PAGES` (10, so 1,000 emails a search), `MAIL_SEARCH_MAX_DAYS_BACK` (364) and `MAIL_SEARCH_STALE_AFTER_MS` (5 minutes). All are starting values.
+
+### The addresses
+
+| Address | What it does | Answers |
+|---|---|---|
+| `GET /v1/jobs/:jobId/emails` | Everything the page shows: the mailbox's saved state and address, the mailbox the job's list came from and whether another one is connected now, whether mail older than a year is left out, the newest search with `stuck` worked out, and the total | 200, or 404 for a job that is not the company's |
+| `POST /v1/jobs/:jobId/emails/search` | Starts a search. The body holds `seenRunId`: the search the page was showing, or null | 202 with `started: true`; 200 with `started: false` and the state as it is; 409 `job_not_open`, `mailbox_not_connected`, `mailbox_access_ended` or `mailbox_differs`; 503 when the queue is away |
+
+### The path of one click
+
+1. HR clicks "Search mailbox". The page sends the ID of the search it is showing, or null.
+2. The API takes the company from the sign-in check and reads the job, the mailbox row and the job's newest search.
+3. It refuses when the job is not open, no mailbox is connected, its access has ended, or the job's list came from another mailbox.
+4. **The guard:** the job's newest search must be the one the page named. If not, nothing starts.
+5. A search of this job that has not changed for 5 minutes is closed as `timed_out`.
+6. A run is saved as `waiting`. If the database refuses it because one is still running, nothing starts.
+7. The item of page 1 is queued, under the ID `<run ID>-page-1`. The API answers 202.
+8. The worker takes the item and marks the run `running`. A run that is closed stops the item here.
+9. It reads the job and the mailbox row, and asks mailsift for the page. The mailbox row is read once more inside the mail call (section 7).
+10. It saves the rows; emails the job already has are skipped. With the first rows it notes the mailbox's address on the job.
+11. With a next page, and before page 10, it puts the run back to `waiting` and queues the next page with Gmail's mark for it. Otherwise it marks the run `done`, with the note `list_capped` when page 10 had a next page.
+12. The page asks every 3 seconds and shows the count, then the total.
+
+### The guard at the start
+
+Every click that starts a search ("Search mailbox", "Try again", "Search again") names the search the page was showing. The API starts a new one only when that is still the job's newest search. A page that is behind gets the state as it is, with 200 and `started: false`, and shows it.
+
+- "Try again" in a tab that still shows an old failure, after the search ended well in another tab, starts nothing.
+- A double click starts one search.
+- "Search again" on a page that shows the newest, finished search does start one: that is HR asking for mail that came in since.
+- Two clicks in the same instant both pass the comparison. The database rule "one unfinished run per job and kind" refuses one of the two rows, and that click also gets `started: false`.
+
+### How a search can end
+
+| The run | When | What HR sees |
+|---|---|---|
+| `done` | The last page was saved | A green "Searched", the total and the time, "Search again" |
+| `done`, note `list_capped` | Page 10 had a next page | The same, and "More than 1,000 emails match. Only the newest 1,000 of this search are listed" |
+| `failed`, `mailbox_unreachable` | mailsift or Google did not answer on three tries, or Gmail said "slow down" on each | "Your mailbox could not be reached", "Try again" |
+| `failed`, `mailbox_access_ended` | Google no longer accepts the secret. Not tried again | A sentence that says to reconnect. The row in `mailbox_connections` is marked too, so the page then shows "Access ended" |
+| `failed`, `mailbox_not_connected` | The mailbox was disconnected while the search ran | "Connect your mailbox first" |
+| `failed`, `mailbox_differs` | Another mailbox was connected than the one the job's list came from | Which two mailboxes, and what to do |
+| `failed`, `mailbox_setup` | Our own settings or question were wrong, or mailsift's answer had an unknown form. Not tried again | "Something went wrong on our side" |
+| `failed`, `job_not_open` | The job went back to a draft while the search ran | A sentence |
+| `failed`, `queue_unavailable` | The first page, or a next page on all three tries, could not be queued | "Try again" |
+| `failed`, `timed_out` | It was stuck and HR clicked "Try again" | The new search |
+| `failed`, `work_failed` or `worker_lost` | Anything else on the last try; the worker died twice | "The search did not finish. Try again" |
+
+Rows saved before a failure stay. "Try again" starts at page 1 and adds what is missing. "Search again" walks the whole search again from the job's posting date; asking only for mail since the last search is task 45.
+
+### One job, one mailbox
+
+A job's rows hold Gmail's IDs, and those exist only in the mailbox they were listed from.
+
+- The worker notes the mailbox's address on the job (`jobs.mailbox_address`) with the first rows it saves, not at the click: a search that fails before it lists anything ties the job to no mailbox.
+- A later search runs only while the connected mailbox has that address. Otherwise the API refuses the start, and the worker refuses the page.
+- "Disconnect" is always allowed and deletes no list. Its popup says that jobs keep their lists and cannot be searched until the mailbox is connected again.
+- Moving a job's list to another mailbox is not built. A company that changes its mailbox makes a new job.
+
+### The page
+
+Two columns, like the mailbox section of Settings. Left, always the same: the mailbox, the subject words, "mail from" with the posting date, "a PDF or Word (.docx) file attached", the Spam sentence, and a note when mail older than a year is left out. Right: the first case that fits, in this order.
+
+| Case | Label | Button |
+|---|---|---|
+| A search is running, or the click is on its way | "Searching", with the count so far | none |
+| No mailbox connected | "No mailbox" | "Go to Settings" |
+| Access ended | red "Access ended" | "Go to Settings" |
+| Another mailbox than the job's | amber "Another mailbox" | "Go to Settings" |
+| Unfinished and unchanged for 5 minutes | amber "Taking too long" | "Try again" |
+| Failed | red "Search failed", with the reason | "Try again" |
+| Finished | green "Searched" | "Search again", a quiet button |
+| Never searched | "Not searched yet" | "Search mailbox" |
+
+- Whether a search is stuck is decided by the API, with the server's clock, and sent as `stuck`. The page stops asking by itself after 15 minutes and offers "Check again".
+- The mailbox state here is the saved one. The live test is on the Settings screen.
+- A job whose requirements are not confirmed has this step locked and shows the placeholder.
+- The bar at the bottom carries one line. The step's own button comes with the task that lets HR confirm the groups.
+
+### Traps
+
+- **The posting date on the page is not the first day asked of Gmail.** The search starts one day earlier, so an email of the day before the posting date can be in the list.
+- **A page of 100 emails is 101 calls to Gmail,** because mailsift reads each email to build the list. A search of 1,000 emails takes a minute or two.
+- **A total of 0 with no error can mean the table is missing.** A count through the Supabase library on a table that does not exist came back empty with no error (section 9). The SQL file `20261208120000_job_emails.sql` must be applied.
+- **mailsift must be restarted after its code changes.** With the old code every search fails with `mailbox_setup`, because the answers lack `received_at`.
+- **An email deleted in Gmail after it was listed keeps its row.** The task that fetches emails gives it "not found" as its reason.
+- **An old `.doc`, a CV sent as a link and an auto-reply are never listed,** also when their subject matches. With the file filter on, the product never sees these emails, so it cannot tell HR that someone was missed.
+- **A job's subject words and posting date cannot be edited.** A job that hits the limit of 1,000, or was made with the wrong words, needs a new job.
+- **The search also looks in sent mail.** HR's own reply with a PDF attached and the job's words in the subject would be listed. The free checks of a later task can drop mail sent by the mailbox itself.
+- **The posting date limit of 90 days is written twice:** in the API's `job.service.ts` and in the form, `job-form.tsx`. Change both together.

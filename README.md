@@ -2,7 +2,7 @@
 
 An AI hiring tool for small and mid-size companies. HR gives a job description. Siftmerit finds the matching CVs in the company's mailbox, scores each one against the job's requirements, drops the ones that miss a must-have, and shows the rest best first, with a line from the CV as proof for every tick.
 
-> **Work in progress.** The first step of a job (requirements) and the mailbox connection work today. Reading mail and CVs, scoring and the chat agent are not built yet. See [What works today](#what-works-today).
+> **Work in progress.** The first step of a job (requirements), the mailbox connection and the search that lists a job's emails work today. Reading CVs, scoring and the chat agent are not built yet. See [What works today](#what-works-today).
 
 ## Contents
 
@@ -27,7 +27,8 @@ An AI hiring tool for small and mid-size companies. HR gives a job description. 
 | Create a job (title, job description, subject words, posting date) | Built |
 | Step 1, requirements: the AI drafts them, HR edits them on a board of three columns (must-have, preferred, nice to have) and confirms | Built |
 | Settings: HR connects the company's Gmail mailbox (read-only), with a live test, reconnect and disconnect | Built |
-| Step 2, list a job's emails from the mailbox | Next |
+| Step 2, first half: search the mailbox and list a job's emails (subject, sender, date) | Built |
+| Step 2, second half: group the emails by subject, HR picks the groups | Next |
 | Step 3, read the CVs and tick each requirement, with proof lines | Not built |
 | Step 4, the candidate list, best first | Not built |
 | Chat agent (tool calling, MCP) | Not built |
@@ -45,7 +46,7 @@ Browser  --->  API (Express, port 4100)        every piece of data, with the sig
 API      --->  Redis (BullMQ queue)            adds a work item for long work
 Worker   --->  Redis                           takes work items out and runs them
 Worker   --->  OpenAI                          the AI calls, through one wrapper
-API      --->  mailsift (MCP over HTTP)  --->  Gmail, read-only
+API, Worker  --->  mailsift (MCP over HTTP)  --->  Gmail, read-only
 API, Worker  --->  Supabase (Postgres)         all saved data
 ```
 
@@ -53,7 +54,7 @@ API, Worker  --->  Supabase (Postgres)         all saved data
 |---|---|---|
 | Web app | `apps/web` | Next.js 16, React 19, Tailwind 4. The screens. It talks only to the API. |
 | API | `services/api` | Express. Checks who is calling and which company they belong to, answers short requests, queues long work. |
-| Worker | `services/worker` | Takes work items from the queue, runs them, saves their status. Makes the AI calls. |
+| Worker | `services/worker` | Takes work items from the queue, runs them, saves their status. Makes the AI calls and searches the mailbox. |
 | Core | `packages/core` | Shared code for the API and the worker: the AI wrapper, the queue, the mailsift client, the repositories, the helper that keeps companies apart, the secret encryption. |
 
 Two things live outside this repo:
@@ -177,7 +178,9 @@ A wrong or missing setting stops a part at start with a message that names the s
 4. **Confirm requirements** opens the job. "Edit requirements" takes it back to a draft.
 5. **Settings > Connect mailbox.** Sign in to the test mailbox at Google and click Allow. Settings shows the connected address and tests the connection each time it opens.
 
-Nothing reads mail or CVs after that yet.
+6. Open the job's **Applications** step and click **Search mailbox**. The worker lists the job's emails from the mailbox, and the page shows how many were found. mailsift must be running.
+
+Nothing reads CVs after that yet.
 
 ## Commands
 

@@ -36,9 +36,9 @@ HR enters:
 - a title, the job's short name in the job list (required)
 - the job description, as free text (required)
 - subject words, as one or more phrases (required)
-- the posting date (optional, defaults to one week back)
+- the posting date (optional, defaults to one week back, and at most 90 days back)
 
-The title was added on 2026-11-24. The reason is in [decisions.md](decisions.md).
+The title was added on 2026-11-24. The limit of 90 days was set on 2026-12-08 (task 22); before, it was 365. The reasons are in [decisions.md](decisions.md).
 
 ### Step 2: Requirements are agreed
 HR clicks "Draft requirements" on the job's page. Creating a job drafts nothing. The AI then pulls the requirements out of the job description and gives each one two marks:
@@ -64,15 +64,17 @@ When creating a job, HR can pick past jobs to bring saved candidates from. HR co
 Changed on 2026-11-17. Before that, every saved candidate was checked against every new job. The reason is in [decisions.md](decisions.md).
 
 ### Step 4: Emails are picked (no AI)
-1. Code lists emails in the date range that have a PDF or Word attachment and whose subject **contains** the subject words. It is not an exact match. Only light details are fetched: subject, sender, date. No bodies, no attachments.
+1. HR clicks "Search mailbox" on the job's Applications page. Code then lists the emails in the date range that carry a PDF or Word (`.docx`) file and whose subject **contains** the words of one of the job's subject phrases. It is not an exact match. Only light details are kept: the subject, the sender and the time the mailbox received the email. No bodies, no attachments. An email with an old `.doc` file, only a link to a CV, or no file is not listed. The search starts one day before the posting date, so that nothing of the posting day is lost in any time zone. Spam is not searched, and the page tells HR to look there.
 2. Code groups them by subject with counts, for example "Application for Accountant (64)".
 3. HR ticks the groups to include and confirms.
 4. A "did not match" list (subjects and senders only) stays available, so HR can pull one in or add another subject word.
 5. HR's choice is remembered. Later mail with a matching subject is included automatically.
 
+Item 1 was sharpened on 2026-12-08 (task 22): the click, the file kinds, the first day and Spam. The reasons are in [decisions.md](decisions.md).
+
 ### Step 5: Free code checks (no AI)
 - Dropped: no attachment, wrong file type, exact duplicate file from the same sender, auto-replies, newsletters, empty or broken files.
-- Possible real applicants that cannot be read (scanned CV, CV sent as a link) go on a **"could not read"** list for HR. They are never silently dropped.
+- Possible real applicants whose file cannot be read (a scanned CV, a broken file) go on a **"could not read"** list for HR. They are never silently dropped. Since 2026-12-08 this holds for the emails the search lists: an applicant who sends an old `.doc` file, only a link to a CV, or no file is not listed at all and never reaches this step. That was the user's decision in task 22: sending a file the product can read is the applicant's part. Before, "CV sent as a link" was named for this list.
 - Every email ID looked at is remembered, with the reason if skipped, so nothing is read twice.
 
 ### Step 6: One small-model call per CV
@@ -134,7 +136,7 @@ There is **no second "careful check" with a stronger model** in the first versio
 - **Date range:** only mail from the posting date onward.
 - **Round:** 50 CVs per round, oldest first. Then HR sees the result and is asked: "Read 50 of 340. Read the next 50?" After each further round the list is built from everything read so far, and the candidates of the latest round are clearly marked as new. The list changes only when HR acts. Changed on 2026-11-24 from a round of 200; the reason is in [decisions.md](decisions.md).
 - **Job budget:** a hard total per job as a safety net (starting guess 1,000 CVs).
-- **List cap:** the confirmation list in step 4 has its own limit, with a "narrow your subject or date" message past it.
+- **List cap:** one mail search lists at most 1,000 emails, the newest ones, and tells HR when more match. Until a job's subject words and date can be edited, the way out is a new job with more exact subject words. Set on 2026-12-08 (task 22); before, the limit had no number and the message said "narrow your subject or date". The reason is in [decisions.md](decisions.md).
 - HR always sees how many are still unread.
 
 ## 5. While the job is open
@@ -194,7 +196,7 @@ One fact sheet belongs to one candidate, not to one job. Ticks belong to one can
 These were verified on 2026-11-12 and matter for the technical session.
 
 - **Search returns light details without fetching bodies:** subject, sender, date, a short message preview, and each attachment's file name, type and size. This supports step 4. (`src/providers/types.ts`, `SearchResultItem`)
-- **Subject filter means "all these words appear in the subject".** There is no built-in "any of these phrases" for subjects. Several alternative subject phrases need separate searches or the raw query option. (`src/providers/gmail/query-builder.ts`)
+- **Subject filter means "all these words appear in the subject".** There is no built-in "any of these phrases" for subjects. Several alternative subject phrases need separate searches or the raw query option. (`src/providers/gmail/query-builder.ts`) Since 2026-12-08 there is one: the filter `subject_any`, added to mailsift for task 22.
 - **Supported attachment types:** pdf, docx, txt, md, csv, html. **Old-style `.doc` Word files are not supported.** Scanned PDFs come back with the skip reason `NO_TEXT_LAYER`, which feeds the "could not read" list.
 - **`collect_mail`** fetches matching emails as clean documents, supports oldest-first order, and returns a bookmark (`next_after_message_id`) to continue from.
 - **Default limits** (`src/config.ts`): 200 messages per collect call, 100 per search page, 2,000 IDs walked for oldest-first, 365 day date range, 10 MB per attachment, 100,000 characters per attachment.

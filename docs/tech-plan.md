@@ -246,7 +246,7 @@ A "Needs" entry still holds: no task before the demo needs a task after it.
 | 24 | HR picks groups and confirms (step 4, second half) | Build | 23 | HR ticks groups and confirms, and the choice is remembered | How the choice is applied to later mail |
 | 25 | "Did not match" list (step 4, second half) | Build | 24 | HR pulls one email in or adds a subject word | How the list is fetched and capped |
 | 26 | Fetch picked emails (step 5): small batches, per-mailbox speed limit, every email ID recorded | Build | 24 | CV text is saved, oldest first, and every email ID is recorded | Batch size, the speed limit and whether it lives in Redis, keeping original files or text only |
-| 27 | Free checks (step 5): junk, duplicates, "could not read" list | Build | 26 | Junk is dropped with a reason, and unreadable applicants are on the "could not read" list | `.doc` files, duplicate detection |
+| 27 | Free checks (step 5): junk, duplicates, "could not read" list | Build | 26 | Junk is dropped with a reason, and unreadable applicants are on the "could not read" list | Duplicate detection. (`.doc` files were settled in task 22: an email whose only file is a `.doc` is never listed) |
 
 ### Reading and scoring
 
@@ -275,7 +275,7 @@ A "Needs" entry still holds: no task before the demo needs a task after it.
 | 43 | Re-tick for an added or reworded requirement (section 5, small AI cost) | Build | 36 | One new tick per candidate from saved CV text after a confirm click. Candidates clearly out are skipped | What counts as "clearly out" |
 | 44 | Large rewrite, and the agent tool with confirm (section 5) | Build | 18, 43 | A large rewrite re-runs all ticks, and the agent asks for the click before spending | What counts as a large rewrite |
 | 45 | New mail when HR opens the job (section 5) | Build | 39 | A new application is picked up once and only once and runs through steps 5 to 7 | How "once and only once" is guaranteed |
-| 46 | Daily check as a repeating work item, and telling HR (section 5) | Build | 10, 45 | The item runs on time, and HR is told only if someone beats the shortlist | Check time, how HR is told |
+| 46 | Daily check as a repeating work item, and telling HR (section 5) | Build | 10, 45 | The item runs on time, and HR is told only if someone beats the shortlist | Check time, how HR is told, and the check that closes stuck runs by itself (moved here from task 22) |
 | 47 | Agent mail questions over MCP | Build | 18, 21 | The agent connects to mailsift as an MCP client and answers "did this person send anything last week?" | Which mailsift tools the agent may use, cost and step limits. Check the current AI SDK docs for the MCP client first |
 
 ### Closing and reuse
@@ -293,6 +293,7 @@ A "Needs" entry still holds: no task before the demo needs a task after it.
 
 - **A decision task was added on 2026-11-24, to be done right after task 12 and before task 13: how the lists are decided after each round.** It is task 54, so no other number changes. Kind: decision. Needs: 12. "Kept out" means not shown to HR in the relevant list. How to check: the rule is written in `decisions.md`, and applied by hand to the answer cards of the test set it puts the right people in the relevant list and leaves the right people out of it. Decide then: whether an unclear must counts as missing; where a must that is only mentioned puts a candidate; the point values; how many candidates each list shows first; what HR can keep or drop by hand; whether HR still picks strict or lenient. It takes these choices out of task 35, which then only builds the scorer.
 - **Task 54 was finished on 2026-11-25.** The rule is in `decisions.md` under that date and in steps 2, 7 and 8 of the product flow: three kinds of requirement, a "silent CV" mark on each, no strict or lenient, a candidate with a missing must-have is dropped, and the strong dropped ones are offered behind one option. The rows of tasks 14, 16, 18, 35, 36 and 40 were changed to match. **Task 36 grew** (the list, the line of numbers, the dropped option and two buttons) and is likely over the size ceiling; it is split in its plan step.
+- **Task 22 was finished on 2026-12-08,** built in five parts. What it settled for other tasks: the mail search lists only emails with a PDF or `.docx` file, so an email with a `.doc`, only a link or no file never reaches the free checks (task 27); the check that closes stuck runs by itself moved to task 46; "List more" at the limit of 1,000 emails and moving a job's list to another mailbox have no task and wait until after the demo; a new subject in mail that arrives after HR picked the groups is decided in task 24. The queue demo of tasks 9 and 10 is removed. The lines are in `decisions.md` under that date.
 - **The company separation test has no task.** It was planned for task 6, moved to task 11 on 2026-11-18 and taken out of task 11 on 2026-11-24. When it is built, and how it stays safe beside real data, are open points in `decisions.md`. Recommended: its own small task before task 26, the first task that stores CV text.
 - **Near the size ceiling:** tasks 2, 6, 26, 29 and 32. Any that prove too big are split in their plan step.
 - **Near the floor:** tasks 25 and 42. They can be merged into 24 and 40 when reached.
@@ -308,8 +309,11 @@ Checked in the mailsift code on 2026-11-12 (`/home/hammadahmad/Documents/mail-si
 - Results come back as JSON inside a text field. Our client parses and checks it (task 20).
 - `collect_mail` cannot fetch a chosen list of emails. After HR picks groups, we fetch each email with `get_email` and keep our own queue and bookmark (task 26).
 - `search_mail` lists newest first only, 100 per page, and fetches each message in full to build the list. We sort oldest first ourselves (task 22).
-- The subject filter means "all these words". Several alternative phrases need `raw_query`, which is not cleaned, so we must escape it (task 22).
-- Not supported: `.doc` files and scanned PDFs (`NO_TEXT_LAYER`). Both feed the "could not read" list (task 27).
+- The subject filter means "all these words". Since 2026-12-08 (task 22) mailsift also has `subject_any`, a list of phrases of which one must match, cleaned by mailsift itself and built into one Gmail search. `raw_query` is not used.
+- Since the same day an email in a list carries `received_at`, the time Gmail received it, beside `date`, the time the sender's mail program wrote.
+- It never searches Spam or Trash: `-in:spam -in:trash` is added to every search.
+- Gmail reads a plain date in a search as midnight on the west coast of the USA (Google's own page), so a job's search asks from one day before its posting date. A search may go back 365 days at most.
+- Not supported: `.doc` files and scanned PDFs (`NO_TEXT_LAYER`). A scanned PDF feeds the "could not read" list (task 27). An email whose only file is a `.doc` is never listed since task 22, because the search asks for PDF and `.docx` only.
 - It has no speed limit across requests. Our worker limits calls per mailbox (task 26).
 - Its Docker image has never been built, and the bookmark feature awaits a manual check. Neither blocks local work.
 

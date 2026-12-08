@@ -1,6 +1,6 @@
 # Table map
 
-The tables Siftmerit needs and how they link. Agreed on 2026-11-17 (task 1). Updated on 2026-11-18 (task 6): the first three tables exist. Updated on 2026-11-24 (tasks 10 and 11): `work_runs` and `jobs` exist. Updated on 2026-11-25 (task 13): `ai_calls` exists. Updated on 2026-11-26 (task 14): `job_requirements` exists, a run can belong to a job, and the first database function exists. Updated on 2026-11-26 (task 16): a job keeps when its requirements were confirmed, a requirement's text is allowed once per job, and five more database functions exist.
+The tables Siftmerit needs and how they link. Agreed on 2026-11-17 (task 1). Updated on 2026-11-18 (task 6): the first three tables exist. Updated on 2026-11-24 (tasks 10 and 11): `work_runs` and `jobs` exist. Updated on 2026-11-25 (task 13): `ai_calls` exists. Updated on 2026-11-26 (task 14): `job_requirements` exists, a run can belong to a job, and the first database function exists. Updated on 2026-11-26 (task 16): a job keeps when its requirements were confirmed, a requirement's text is allowed once per job, and five more database functions exist. Updated on 2026-11-30 (task 21): `mailbox_connections` exists. Updated on 2026-12-08 (task 22): `job_emails` exists, a job remembers the mailbox its email list came from, and a run that ended well can carry a note.
 
 This is a map, not the SQL. Each table's SQL is written in the task that first needs it. The columns below are a first sketch; the exact columns are settled in that task. This doc is updated whenever a table is added or its links change.
 
@@ -53,18 +53,19 @@ job_requirements ─────────────────────
 | `tenants` | Company name and short name (`slug`: lower case with dashes, allowed only once). A `settings` column is added when something first uses it, probably the limits in task 39 | Acme Trading, `acme-trading` | 6 (exists) |
 | `tenant_members` | Which sign-in account is in which company, and its role: `owner` or `member`. One user belongs to one company. Nothing is restricted by the role yet | Sara is in Acme, owner | 6 (exists) |
 | `mailbox_connections` | One row per company, and no row while no mailbox is connected: the mailbox's address as mailsift reported it, the secret (encrypted by our own code and tied to the company), the status (`connected` or `reconnect_needed`), when access was found ended (empty while connected), who clicked Allow last and when | hr@acme.com, connected | 21 (exists) |
-| `jobs` | Title (the job's short name on our screens, typed by HR), job description, subject words (a list of 1 to 10 phrases), posting date, status (`draft`, `open`, `closed`), when the requirements were confirmed (empty while the job is a draft), the form's one-time key, and who created it. Added by later tasks when first used: when the mailbox was last checked, closed date | Accountant, draft | 11 (exists) |
+| `jobs` | Title (the job's short name on our screens, typed by HR), job description, subject words (a list of 1 to 10 phrases), posting date, status (`draft`, `open`, `closed`), when the requirements were confirmed (empty while the job is a draft), the form's one-time key, and who created it. Since task 22: the mailbox the job's email list came from (empty until the job's first search has saved a row). Added by later tasks when first used: when the mailbox was last checked, closed date | Accountant, draft | 11 (exists) |
 | `job_requirements` | Which job, the requirement text (up to 500 characters), its kind (`must`, `preferred` or `nice`: must-have, preferred, nice to have), what a silent CV means for it (`ask` the candidate, or count as `missing`), its place in the list | "3 years experience", must-have, count as missing | 14 (exists) |
-| `job_emails` | Which job, Gmail's email ID, subject, sender, date, picked by HR or not, status, skip reason. No email body and no attachment | "Application for Accountant", 2 Nov, read | 22 |
+| `job_emails` | Which job, Gmail's ID of the email, the subject (up to 1,000 characters), the sender as Gmail gives it (up to 500), when Gmail received the email, and when our search listed it. No email body, no preview, no attachment and no file name. A mail search adds a row for every email it finds, before HR chooses anything; rows are never changed or deleted by a search. Added by later tasks when first used: picked by HR or not (24), the status and the skip reason (26 and 27) | "Application for Accountant", `Ali Khan <ali@example.com>`, received 2 Nov 09:14 | 22 (exists) |
 | `candidates` | The fact sheet (name, contact, city, total years, education, skills, current role, short summary, links), the CV text, the keep-until date | Ali, Lahore, 4 years | 26 to 29 |
 | `applications` | Which candidate, which job, where it came from (an email or a past job), date applied, reading status, HR's notes | Ali for Accountant, 2 Nov | 26 to 29 |
 | `ticks` | Which application, which requirement, the result (met, mentioned only, not met, unclear), the proof line, whether the proof was checked | met, "Worked 4 years as accountant at XYZ" | 32 |
-| `work_runs` | The kind of work, status (`waiting`, `running`, `done`, `failed`), which try it is on, a short fixed word for why it failed, and the created, started, finished and updated times. Since task 14: which job it belongs to (empty for work that belongs to no job, such as the demo) | drafting requirements, running, try 1 | 10 (exists) |
+| `work_runs` | The kind of work, status (`waiting`, `running`, `done`, `failed`), which try it is on, a short fixed word for why it failed, and the created, started, finished and updated times. Since task 14: which job it belongs to (empty for work that belongs to no job; no kind of work is such today). Since task 22: a note, a short fixed word about how a run that ended well ended; the only one is `list_capped`, a mail search that stopped at its limit of emails | searching mail, running, try 1 | 10 (exists) |
 | `chat_messages` | Which job, who wrote it (HR or the agent), the text, the time | "Why is Ali third?" | 19 |
 | `ai_calls` | One row per AI call, written once: which job (can be empty), the purpose, the AI company, the model and its thinking level, tokens in and how many of them came from the cache, tokens out and how many of them were thinking, the cost in dollars (worked out at the moment of the call), the result (`ok`, `wrong_answer`, `failed`) with a short fixed word for why, how long it took, the ID of the request or work item, the time. No instructions, no CV text and no answer | read one CV, `gpt-6-luna`, 4,120 in, 1,380 out, $0.001021, ok | 13 (exists) |
 
 Rules the database keeps:
-- The same email ID cannot be added twice to the same job.
+- The same email ID cannot be added twice to the same job. An insert skips such a row and does not fail, so a second search adds only what is new.
+- An email's job must be a job of the same company. An email's ID together with its company is allowed once, so that applications can later point at "company and email" together.
 - A candidate has at most one application per job.
 - An application has at most one tick per requirement.
 - A company has at most one job per one-time key. The form makes the key once, so a double click or a repeated request cannot save the same job twice.
@@ -106,7 +107,7 @@ applications: 10 | Ali | Accountant        | 2 Nov  | from an email
 | A requirement is removed | The requirement and its ticks, for every candidate | Everything else |
 | A job is closed | Applications and ticks of weak candidates. A candidate with no application left goes too | Strong candidates, the email list |
 | A candidate asks to be deleted | The candidate, their applications and ticks | The email ID, so it is not read again |
-| A job is deleted | Its requirements and its runs (set in task 14). The rest is decided by the task that builds deleting | Its rows in `ai_calls`, with the job left empty: the money was spent, and the company's total must stay true |
+| A job is deleted | Its requirements and its runs (set in task 14) and its listed emails (set in task 22). The rest is decided by the task that builds deleting | Its rows in `ai_calls`, with the job left empty: the money was spent, and the company's total must stay true |
 
 ## 6. Known trade-off
 
@@ -141,7 +142,7 @@ The same three lines go into the SQL file of every table:
 2. The browser-side roles (`anon` and `authenticated`) get no rights and no policies.
 3. The server role (`service_role`, used by the secret key) gets its rights written out.
 
-One table gives the server less: on `ai_calls` it may read and add rows, and may not change or delete one, because a row of the cost log is written once.
+Two tables give the server less. On `ai_calls` it may read and add rows, and may not change or delete one, because a row of the cost log is written once. On `job_emails` it may read and add rows too, and nothing else, so "a mail search never changes or deletes a listed email" is a rule of the database and not only of the code; the task that first marks a row gives the right to change one.
 
 A database function gets the same treatment. There are six, all for a job's requirements: `replace_job_requirements` swaps the whole list in one step; `add_job_requirement`, `change_job_requirement` and `remove_job_requirement` are HR's edits; `confirm_job_requirements` opens the job and `reopen_job_requirements` takes it back to a draft. Each locks the job's row and checks where the job stands before it writes. Postgres lets everyone run a new function unless told otherwise, so the SQL file of a function takes that right from `public`, `anon` and `authenticated` and gives it to `service_role` only. Each function takes the company's ID and uses it in every statement, and our code calls it only through `forTenant`.
 
