@@ -96,14 +96,9 @@ export type {
   WorkRunStatus,
 } from "./work-runs.repository.js";
 export {
-  createDemoWorker,
   createMailSearchWorker,
   createQueueTroubleLogger,
   createRequirementsWorker,
-  DEMO_QUEUE_NAME,
-  DEMO_TRIES,
-  DemoQueue,
-  demoWorkItemSchema,
   isFinalFailure,
   isWorkerLost,
   MAIL_SEARCH_AT_A_TIME,
@@ -122,10 +117,7 @@ export {
   WorkQueue,
 } from "./queue.js";
 export type {
-  DemoMode,
-  DemoWorkItem,
   MailSearchWorkItem,
-  QueuedDemoWorkItem,
   QueuedMailSearchWorkItem,
   QueuedRequirementsWorkItem,
   RequirementsWorkItem,

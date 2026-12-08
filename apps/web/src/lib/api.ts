@@ -336,47 +336,6 @@ export function reopenRequirements(jobId: string): Promise<{ job: JobState }> {
   );
 }
 
-/** One piece of background work, as the API reports it from Postgres. */
-export type WorkRun = {
-  id: string;
-  kind: string;
-  status: "waiting" | "running" | "done" | "failed";
-  /** Which try the run is on. 0 until a worker has started it. */
-  attempt: number;
-  /** A short fixed word for why it failed, or null. */
-  error: string | null;
-  createdAt: string;
-  startedAt: string | null;
-  finishedAt: string | null;
-};
-
-/**
- * How a demo run should behave. Test only: each word shows one case.
- * `delayed` waits 20 seconds before it runs, `fail_once` fails on its first
- * try, `fail_always` on every try, and `slow` takes 20 seconds.
- */
-export type DemoMode = "ok" | "delayed" | "fail_once" | "fail_always" | "slow";
-
-/**
- * Asks the API to start one demo run. The answer comes back at once, with the
- * run still `waiting`: the worker does the work a moment later. When the
- * company already has an unfinished demo run, the API answers 409 with the
- * code `already_queued`.
- * Temporary, like the panel that calls it.
- */
-export function startDemoRun(mode: DemoMode): Promise<{ run: WorkRun }> {
-  return apiFetch<{ run: WorkRun }>("/v1/demo-work", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ mode }),
-  });
-}
-
-/** The company's newest demo runs, newest first. Temporary. */
-export function listDemoRuns(): Promise<{ runs: WorkRun[] }> {
-  return apiFetch<{ runs: WorkRun[] }>("/v1/demo-work");
-}
-
 /**
  * Where the company's mailbox stands, as the Applications page of a job is
  * told. It is the saved state; the live test is made on the Settings screen.

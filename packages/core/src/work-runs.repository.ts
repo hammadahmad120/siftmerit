@@ -4,8 +4,6 @@ import { forTenant } from "./tenant-db.js";
 
 /** What sort of work a run is. A new kind of work adds its name here. */
 export type WorkRunKind =
-  /** The pretend work of the queue demo. It belongs to no job. */
-  | "demo"
   /** The AI drafts a job's requirements from its description. */
   | "requirements_draft"
   /** A job's emails are searched in the company's mailbox and listed. */
@@ -171,18 +169,6 @@ export class WorkRunRepository {
 
     if (error) throw toDatabaseError("work_runs close stale", error);
     return (data ?? []).length;
-  }
-
-  /** A company's newest runs of one kind, newest first. */
-  async listRecent(tenantId: string, kind: WorkRunKind, limit: number): Promise<WorkRunRow[]> {
-    const { data, error } = await forTenant(this.db, tenantId)
-      .select("work_runs", COLUMNS)
-      .eq("kind", kind)
-      .order("created_at", { ascending: false })
-      .limit(limit);
-
-    if (error) throw toDatabaseError("work_runs list recent", error);
-    return (data ?? []) as WorkRunRow[];
   }
 
   /**

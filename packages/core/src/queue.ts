@@ -7,64 +7,20 @@
 // The library is BullMQ. Its own word for a work item is "job". Ours is not:
 // in this product "job" always means a hiring job.
 //
-// There are three queues. `demo` has one kind of item that does no real work
-// and goes away with the demo. `requirements` is the first real one: an item
-// is one requirements draft for one job. `mail-search` lists a job's emails:
-// an item is one page of one search. Each kind of work gets its own queue,
-// because a queue hands out its items in the order they arrived and has its
-// own setting for how many run at the same time: a draft that HR is watching
+// There are two queues. `requirements` drafts a job's requirements: an item
+// is one draft for one job. `mail-search` lists a job's emails: an item is
+// one page of one search. Each kind of work gets its own queue, because a
+// queue hands out its items in the order they arrived and has its own
+// setting for how many run at the same time: a draft that HR is watching
 // must not wait behind hundreds of CVs.
+//
+// A work item carries IDs only, never names or text: an item is saved in
+// Redis and its fields are written to the logs. The text stays in Postgres,
+// and the handler reads it by ID.
 
 import { Queue, UnrecoverableError, Worker, type Job } from "bullmq";
 import { z } from "zod";
 import type { Logger } from "./logger.js";
-
-/** The name of the demo queue. In Redis its keys start with `bull:demo:`. */
-export const DEMO_QUEUE_NAME = "demo";
-
-/**
- * What a demo work item carries. IDs only, never names or text: an item is
- * saved in Redis and its fields are written to the logs.
- *
- * - `workRunId`: the row in `work_runs` this item belongs to. The worker
- *   updates that row, and the screens read it. A run can have many items;
- *   every item carries its run's ID.
- * - `tenantId`: the company the work is for. The API takes it from the
- *   signed-in user, never from the request.
- * - `requestId`: the ID of the API request that queued the item, so one click
- *   can be followed from the API's log into the worker's.
- */
-export const demoWorkItemSchema = z.object({
-  workRunId: z.uuid(),
-  tenantId: z.uuid(),
-  requestId: z.uuid(),
-  mode: z.enum(["ok", "fail_once", "fail_always", "slow"]),
-});
-
-/**
- * How a demo item behaves, so each failure case can be seen. Test only: it
- * goes away with the demo, and real work items have no such field.
- *
- * - `ok`: works.
- * - `fail_once`: throws on the first try and works on the second.
- * - `fail_always`: throws on every try.
- * - `slow`: takes 20 seconds, which leaves time to kill the worker.
- */
-export type DemoMode = z.infer<typeof demoWorkItemSchema>["mode"];
-
-/** How many times a demo item is tried in all. Each real queue picks its own number. */
-export const DEMO_TRIES = 3;
-
-/**
- * The wait before the second try, in milliseconds. It doubles each time
- * (BullMQ's "exponential" wait): 2 seconds, then 4.
- */
-const DEMO_FIRST_WAIT_MS = 2000;
-
-export type DemoWorkItem = z.infer<typeof demoWorkItemSchema>;
-
-/** A demo work item as the worker receives it: the data, plus the ID the queue gave it. */
-export type QueuedDemoWorkItem = Job<DemoWorkItem, void, typeof DEMO_QUEUE_NAME>;
 
 /** The queue could not take the item, because Redis cannot be reached. */
 export class QueueUnavailableError extends Error {
@@ -75,8 +31,8 @@ export class QueueUnavailableError extends Error {
 }
 
 /**
- * The adding side of a queue, used by the API. `DemoQueue` and
- * `RequirementsQueue` below are this class with a name and a retry setting.
+ * The adding side of a queue. `RequirementsQueue` and `MailSearchQueue` below
+ * are this class with a name and a retry setting.
  *
  * It is built for a web request, which must not wait: when Redis cannot be
  * reached, `add` fails at once with a `QueueUnavailableError` and never hangs.
@@ -164,33 +120,6 @@ export class WorkQueue<Item> {
   }
 }
 
-/** The adding side of the demo queue: three tries, with waits of 2 and 4 seconds. */
-export class DemoQueue extends WorkQueue<DemoWorkItem> {
-  constructor(redisUrl: string, onTrouble: (error: Error) => void) {
-    super(DEMO_QUEUE_NAME, redisUrl, onTrouble, {
-      tries: DEMO_TRIES,
-      firstWaitMs: DEMO_FIRST_WAIT_MS,
-    });
-  }
-}
-
-/**
- * The running side of the demo queue, used by the worker. It takes items from
- * the queue one at a time and hands each to `run`. When `run` throws, the
- * item is marked failed.
- *
- * Unlike the adding side, it waits patiently: when Redis cannot be reached it
- * keeps trying to connect and carries on when Redis is back.
- */
-export function createDemoWorker(
-  redisUrl: string,
-  run: (item: QueuedDemoWorkItem) => Promise<void>,
-): Worker<DemoWorkItem, void, typeof DEMO_QUEUE_NAME> {
-  return new Worker<DemoWorkItem, void, typeof DEMO_QUEUE_NAME>(DEMO_QUEUE_NAME, run, {
-    connection: { url: redisUrl },
-  });
-}
-
 // ---------------------------------------------------------------------------
 // The requirements queue
 // ---------------------------------------------------------------------------
@@ -250,6 +179,10 @@ export class RequirementsQueue extends WorkQueue<RequirementsWorkItem> {
 /**
  * The running side of the requirements queue, used by the worker. It hands
  * each item to `run`, up to `REQUIREMENTS_AT_A_TIME` of them side by side.
+ * When `run` throws, that try of the item is counted as failed.
+ *
+ * Unlike the adding side, a running side waits patiently: when Redis cannot
+ * be reached it keeps trying to connect and carries on when Redis is back.
  */
 export function createRequirementsWorker(
   redisUrl: string,

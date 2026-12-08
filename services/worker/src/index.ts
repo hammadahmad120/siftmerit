@@ -1,14 +1,11 @@
 import {
   createAiCaller,
   createCompanyMailboxes,
-  createDemoWorker,
   createLogger,
   createMailSearchWorker,
   createQueueTroubleLogger,
   createRequirementsWorker,
   createSecretClient,
-  DEMO_QUEUE_NAME,
-  demoWorkItemSchema,
   isFinalFailure,
   isWorkerLost,
   JobEmailRepository,
@@ -24,7 +21,6 @@ import {
   type Logger,
 } from "@siftmerit/core";
 import { loadEnv } from "./config/env.js";
-import { runDemoWorkItem } from "./handlers/demo.handler.js";
 import { runMailSearchWorkItem } from "./handlers/mail-search.handler.js";
 import { runRequirementsWorkItem } from "./handlers/requirements.handler.js";
 
@@ -150,9 +146,6 @@ function start() {
   // The worker listens to its queues. This is what keeps the program running:
   // it waits for the next work item for as long as it lives. Each queue has
   // its own listener, so a slow queue never holds up another.
-  const demoListener = createDemoWorker(env.REDIS_URL, (item) =>
-    runDemoWorkItem(item, { logger, workRuns }),
-  );
   const requirementsListener = createRequirementsWorker(env.REDIS_URL, (item) =>
     runRequirementsWorkItem(item, { logger, workRuns, draft }),
   );
@@ -160,17 +153,6 @@ function start() {
     runMailSearchWorkItem(item, { logger, workRuns, queue: mailSearchQueue, search }),
   );
 
-  watch(
-    demoListener,
-    DEMO_QUEUE_NAME,
-    (data) => {
-      const checked = demoWorkItemSchema.safeParse(data);
-      if (!checked.success) return null;
-      const { workRunId, requestId, tenantId } = checked.data;
-      return { workRunId, requestId, tenantId };
-    },
-    { logger, workRuns },
-  );
   watch(
     requirementsListener,
     REQUIREMENTS_QUEUE_NAME,
@@ -182,7 +164,6 @@ function start() {
     },
     { logger, workRuns },
   );
-
   watch(
     mailSearchListener,
     MAIL_SEARCH_QUEUE_NAME,
@@ -195,11 +176,9 @@ function start() {
     { logger, workRuns },
   );
 
-  const listeners: Listener[] = [demoListener, requirementsListener, mailSearchListener];
+  const listeners: Listener[] = [requirementsListener, mailSearchListener];
 
-  logger.info("Worker started", {
-    queues: [DEMO_QUEUE_NAME, REQUIREMENTS_QUEUE_NAME, MAIL_SEARCH_QUEUE_NAME],
-  });
+  logger.info("Worker started", { queues: [REQUIREMENTS_QUEUE_NAME, MAIL_SEARCH_QUEUE_NAME] });
 
   // A clean stop. Ctrl+C sends SIGINT; a restart after a file change, or a
   // hosting service stopping the program, sends SIGTERM. The worker takes no
