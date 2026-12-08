@@ -28,7 +28,12 @@ export type {
   MailboxStatus,
   NewMailboxConnection,
 } from "./mailbox-connections.repository.js";
-export { createCompanyMailboxes, MailboxNotConnectedError } from "./mailbox/company-mailboxes.js";
+export {
+  createCompanyMailboxes,
+  MailboxChangedError,
+  MailboxNotConnectedError,
+  sameMailboxAddress,
+} from "./mailbox/company-mailboxes.js";
 export type { CompanyMailboxes } from "./mailbox/company-mailboxes.js";
 export { MailboxError } from "./mailbox/errors.js";
 export type { MailboxErrorCode, MailboxErrorSource } from "./mailbox/errors.js";
@@ -42,6 +47,17 @@ export type {
 export type { MailCallContext } from "./mailbox/pass.js";
 export { GOOGLE_TOKEN_URL, mailboxEnvShape } from "./mailbox/settings.js";
 export type { MailboxEnv } from "./mailbox/settings.js";
+export {
+  MAIL_SEARCH_MAX_DAYS_BACK,
+  MAIL_SEARCH_MAX_PAGES,
+  MAIL_SEARCH_PAGE_SIZE,
+  MAIL_SEARCH_STALE_AFTER_MS,
+  mailSearchStart,
+  searchMailPage,
+} from "./mail-search/search-page.js";
+export type { MailSearchDeps, MailSearchPageResult } from "./mail-search/search-page.js";
+export { JobEmailRepository } from "./job-emails.repository.js";
+export type { NewJobEmail } from "./job-emails.repository.js";
 export { JobCreateKeyUsedError, JobRepository } from "./jobs.repository.js";
 export type { JobRow, JobStatus, JobSummaryRow, NewJob } from "./jobs.repository.js";
 export {
@@ -72,9 +88,16 @@ export type {
 } from "./requirements/draft.js";
 export { decryptSecret, encryptSecret, isSecretKey, SecretUnreadableError } from "./secret-encryption.js";
 export { WorkRunAlreadyActiveError, WorkRunRepository } from "./work-runs.repository.js";
-export type { WorkRunError, WorkRunKind, WorkRunRow, WorkRunStatus } from "./work-runs.repository.js";
+export type {
+  WorkRunError,
+  WorkRunKind,
+  WorkRunNote,
+  WorkRunRow,
+  WorkRunStatus,
+} from "./work-runs.repository.js";
 export {
   createDemoWorker,
+  createMailSearchWorker,
   createQueueTroubleLogger,
   createRequirementsWorker,
   DEMO_QUEUE_NAME,
@@ -83,6 +106,12 @@ export {
   demoWorkItemSchema,
   isFinalFailure,
   isWorkerLost,
+  MAIL_SEARCH_AT_A_TIME,
+  MAIL_SEARCH_QUEUE_NAME,
+  MAIL_SEARCH_TRIES,
+  mailSearchItemId,
+  MailSearchQueue,
+  mailSearchWorkItemSchema,
   NoMoreTriesError,
   QueueUnavailableError,
   REQUIREMENTS_AT_A_TIME,
@@ -95,7 +124,9 @@ export {
 export type {
   DemoMode,
   DemoWorkItem,
+  MailSearchWorkItem,
   QueuedDemoWorkItem,
+  QueuedMailSearchWorkItem,
   QueuedRequirementsWorkItem,
   RequirementsWorkItem,
 } from "./queue.js";

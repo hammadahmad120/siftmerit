@@ -10,6 +10,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
  */
 export type TenantTable =
   | "ai_calls"
+  | "job_emails"
   | "job_requirements"
   | "jobs"
   | "mailbox_connections"
@@ -43,8 +44,10 @@ type Values = Record<string, unknown>;
  *   const company = forTenant(db, tenantId);
  *   company.select("jobs", "id, title").eq("id", jobId).maybeSingle();
  *
- * - `select`, `update` and `delete` always add "where tenant_id = this company".
- * - `insert` always sets `tenant_id` to this company, whatever the values say.
+ * - `select`, `count`, `update` and `delete` always add "where tenant_id = this
+ *   company".
+ * - `insert` and `insertNew` always set `tenant_id` to this company, whatever
+ *   the values say.
  * - `update` refuses to change `tenant_id`: a row never moves to another company.
  * - `call` runs a database function and always hands it this company as
  *   `p_tenant_id`, whatever the arguments say.
@@ -70,9 +73,31 @@ export function forTenant(db: SupabaseClient, tenantId: string) {
     select: <Columns extends string>(table: TenantTable, columns: Columns) =>
       db.from(table).select(columns).eq("tenant_id", tenantId),
 
+    /**
+     * Counts rows of this company only, without fetching them. The count is
+     * in the answer's `count`.
+     */
+    count: (table: TenantTable) =>
+      db.from(table).select("id", { count: "exact", head: true }).eq("tenant_id", tenantId),
+
     /** Adds one row to this company. */
     insert: (table: TenantTable, values: Values) =>
       db.from(table).insert({ ...values, tenant_id: tenantId }),
+
+    /**
+     * Adds rows to this company and skips every row the table already has.
+     * `sameWhen` names the columns of the table's "only once" rule, with
+     * commas between them: a row that would break that rule is left out, and
+     * the row that is there stays as it is. So adding the same rows twice
+     * adds them once.
+     */
+    insertNew: (table: TenantTable, rows: Values[], sameWhen: string) =>
+      db
+        .from(table)
+        .upsert(
+          rows.map((row) => ({ ...row, tenant_id: tenantId })),
+          { onConflict: sameWhen, ignoreDuplicates: true },
+        ),
 
     /** Changes rows of this company only. */
     update: (table: TenantTable, changes: Values) => {

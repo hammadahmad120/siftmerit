@@ -22,6 +22,11 @@ export type JobRow = {
   status: JobStatus;
   /** When HR confirmed the requirements. Null while the job is a draft. */
   requirements_confirmed_at: string | null;
+  /**
+   * The mailbox the job's list of emails came from. Null until the job's
+   * first mail search has saved a row.
+   */
+  mailbox_address: string | null;
   /** The one-time key the form sent. Allowed once per company. */
   create_key: string;
   /** The user who created the job, or null when that account was deleted. */
@@ -62,7 +67,7 @@ const UNIQUE_RULE_BROKEN = "23505";
 const COLUMNS =
   // One text on one line on purpose: the Supabase library reads the column
   // names out of this exact text to know the shape of a row.
-  "id, tenant_id, title, description, subject_words, posting_date, status, requirements_confirmed_at, create_key, created_by, created_at, updated_at";
+  "id, tenant_id, title, description, subject_words, posting_date, status, requirements_confirmed_at, mailbox_address, create_key, created_by, created_at, updated_at";
 
 const SUMMARY_COLUMNS = "id, title, subject_words, status, posting_date, created_at";
 
@@ -136,5 +141,22 @@ export class JobRepository {
 
     if (error) throw toDatabaseError("jobs list recent", error);
     return (data ?? []) as JobSummaryRow[];
+  }
+
+  /**
+   * Notes the mailbox a job's list of emails came from, once: a job that
+   * already has one keeps it. Called by the mail search when it saves a
+   * job's first rows.
+   *
+   * The IDs in a job's list exist only in the mailbox they were listed from,
+   * so the job must remember which one that was.
+   */
+  async noteMailbox(tenantId: string, jobId: string, mailboxAddress: string): Promise<void> {
+    const { error } = await forTenant(this.db, tenantId)
+      .update("jobs", { mailbox_address: mailboxAddress })
+      .eq("id", jobId)
+      .is("mailbox_address", null);
+
+    if (error) throw toDatabaseError("jobs note mailbox", error);
   }
 }

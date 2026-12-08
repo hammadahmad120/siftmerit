@@ -7,7 +7,9 @@ export type WorkRunKind =
   /** The pretend work of the queue demo. It belongs to no job. */
   | "demo"
   /** The AI drafts a job's requirements from its description. */
-  | "requirements_draft";
+  | "requirements_draft"
+  /** A job's emails are searched in the company's mailbox and listed. */
+  | "mail_search";
 
 export type WorkRunStatus = "waiting" | "running" | "done" | "failed";
 
@@ -34,7 +36,28 @@ export type WorkRunError =
   /** The AI service refused our key. A fault in our own setup. */
   | "ai_setup"
   /** The job's requirements were confirmed already, so the list was not changed. */
-  | "job_not_draft";
+  | "job_not_draft"
+  // --- the mail search ---
+  /** The company has no mailbox connected, or it was disconnected while the search ran. */
+  | "mailbox_not_connected"
+  /** Google no longer accepts the mailbox secret. Somebody must reconnect the mailbox. */
+  | "mailbox_access_ended"
+  /** The connected mailbox is not the one this job's list came from. */
+  | "mailbox_differs"
+  /** Google or mailsift did not answer on any try, or Gmail said "slow down" on every one. */
+  | "mailbox_unreachable"
+  /** Our own settings or our question were wrong, or mailsift's answer had an unknown form. */
+  | "mailbox_setup"
+  /** The job is not open: its requirements are not confirmed, or it is closed. */
+  | "job_not_open";
+
+/**
+ * Something HR should know about a run that ended well, as a short fixed
+ * word. Most runs have none.
+ */
+export type WorkRunNote =
+  /** A mail search stopped at its limit of emails: more match than were listed. */
+  "list_capped";
 
 /**
  * The company, or the job, already has an unfinished run of this kind, so the
@@ -60,6 +83,8 @@ export type WorkRunRow = {
   /** Which try the run is on. 0 until a worker has started it. */
   attempt: number;
   error: WorkRunError | null;
+  /** A word about how a run that ended well ended, or null. */
+  note: WorkRunNote | null;
   created_at: string;
   /** When the latest try started. */
   started_at: string | null;
@@ -68,7 +93,7 @@ export type WorkRunRow = {
 };
 
 const COLUMNS =
-  "id, tenant_id, job_id, kind, status, attempt, error, created_at, started_at, finished_at, updated_at";
+  "id, tenant_id, job_id, kind, status, attempt, error, note, created_at, started_at, finished_at, updated_at";
 
 /** A run in one of these states can still change. `done` and `failed` are final. */
 const UNFINISHED: WorkRunStatus[] = ["waiting", "running"];
@@ -199,6 +224,37 @@ export class WorkRunRepository {
   }
 
   /**
+   * A work item of a run that is made of several items, one after the other,
+   * has started a try: a page of a mail search. Answers false when the run
+   * is finished or gone, and the item must then do nothing.
+   *
+   * Unlike `markRunning` it does not compare try numbers. Each item counts
+   * its own tries from 1, so the first try of page 2 would look "older" than
+   * a second try of page 1. `attempt` is the try of the item running now.
+   *
+   * Every call changes the row, so its `updated_at` moves on. That is how a
+   * search that is still working is told from one that is stuck.
+   */
+  async markItemRunning(tenantId: string, runId: string, attempt: number): Promise<boolean> {
+    return this.updateUnfinished("work_runs mark item running", tenantId, runId, {
+      status: "running",
+      attempt,
+      started_at: new Date().toISOString(),
+    });
+  }
+
+  /**
+   * An item of a run with several items has finished its part, and the next
+   * item is about to be queued. The run goes back to `waiting` until a
+   * worker takes that item. Answers false when the run is finished or gone.
+   */
+  async markWaitingForNextItem(tenantId: string, runId: string): Promise<boolean> {
+    return this.updateUnfinished("work_runs mark waiting for next item", tenantId, runId, {
+      status: "waiting",
+    });
+  }
+
+  /**
    * A try failed and another one will follow after a wait. The run goes back
    * to `waiting` and keeps its try number, so the page can say which try it
    * was. Answers false when the run is finished or gone.
@@ -209,11 +265,16 @@ export class WorkRunRepository {
     });
   }
 
-  /** The work finished well. Answers false when the run was already finished or is gone. */
-  async markDone(tenantId: string, runId: string): Promise<boolean> {
+  /**
+   * The work finished well. `note` is a word for something HR should know
+   * about how it ended. Answers false when the run was already finished or
+   * is gone.
+   */
+  async markDone(tenantId: string, runId: string, note?: WorkRunNote): Promise<boolean> {
     return this.updateUnfinished("work_runs mark done", tenantId, runId, {
       status: "done",
       error: null,
+      note: note ?? null,
       finished_at: new Date().toISOString(),
     });
   }
@@ -232,7 +293,9 @@ export class WorkRunRepository {
     operation: string,
     tenantId: string,
     runId: string,
-    changes: Partial<Pick<WorkRunRow, "status" | "attempt" | "error" | "started_at" | "finished_at">>,
+    changes: Partial<
+      Pick<WorkRunRow, "status" | "attempt" | "error" | "note" | "started_at" | "finished_at">
+    >,
   ): Promise<boolean> {
     const { data, error } = await forTenant(this.db, tenantId)
       .update("work_runs", changes)

@@ -1,7 +1,9 @@
 import {
   createAiCaller,
+  createCompanyMailboxes,
   createDemoWorker,
   createLogger,
+  createMailSearchWorker,
   createQueueTroubleLogger,
   createRequirementsWorker,
   createSecretClient,
@@ -9,8 +11,13 @@ import {
   demoWorkItemSchema,
   isFinalFailure,
   isWorkerLost,
+  JobEmailRepository,
   JobRepository,
   JobRequirementRepository,
+  MAIL_SEARCH_QUEUE_NAME,
+  MailboxConnectionRepository,
+  MailSearchQueue,
+  mailSearchWorkItemSchema,
   REQUIREMENTS_QUEUE_NAME,
   requirementsWorkItemSchema,
   WorkRunRepository,
@@ -18,6 +25,7 @@ import {
 } from "@siftmerit/core";
 import { loadEnv } from "./config/env.js";
 import { runDemoWorkItem } from "./handlers/demo.handler.js";
+import { runMailSearchWorkItem } from "./handlers/mail-search.handler.js";
 import { runRequirementsWorkItem } from "./handlers/requirements.handler.js";
 
 /** The IDs every work item carries, whatever its queue. */
@@ -110,13 +118,34 @@ function start() {
   const db = createSecretClient(env);
   const workRuns = new WorkRunRepository(db);
 
+  const jobs = new JobRepository(db);
+
   // What a requirements draft needs: the AI caller, the job it reads and the
   // list it saves.
   const draft = {
     ai: createAiCaller({ db, env, logger }),
-    jobs: new JobRepository(db),
+    jobs,
     requirements: new JobRequirementRepository(db),
   };
+
+  // What a mail search needs: the job it reads, the list it adds to, and the
+  // companies' mailboxes. Nothing is asked of Google or mailsift at start, so
+  // the worker starts when either is down. This worker keeps passes of its
+  // own in memory; it looks at a company's mailbox row before every mail
+  // call, so a mailbox that was disconnected is not read with a kept pass.
+  const connections = new MailboxConnectionRepository(db);
+  const search = {
+    jobs,
+    jobEmails: new JobEmailRepository(db),
+    connections,
+    mailboxes: createCompanyMailboxes({ connections, env, logger }),
+    logger,
+  };
+
+  // The adding side of the mail search queue. The worker needs it too: the
+  // item of one page queues the item of the next. When Redis is away, adding
+  // fails at once, that try of the page fails, and the queue repeats it.
+  const mailSearchQueue = new MailSearchQueue(env.REDIS_URL, createQueueTroubleLogger(logger));
 
   // The worker listens to its queues. This is what keeps the program running:
   // it waits for the next work item for as long as it lives. Each queue has
@@ -126,6 +155,9 @@ function start() {
   );
   const requirementsListener = createRequirementsWorker(env.REDIS_URL, (item) =>
     runRequirementsWorkItem(item, { logger, workRuns, draft }),
+  );
+  const mailSearchListener = createMailSearchWorker(env.REDIS_URL, (item) =>
+    runMailSearchWorkItem(item, { logger, workRuns, queue: mailSearchQueue, search }),
   );
 
   watch(
@@ -151,9 +183,23 @@ function start() {
     { logger, workRuns },
   );
 
-  const listeners: Listener[] = [demoListener, requirementsListener];
+  watch(
+    mailSearchListener,
+    MAIL_SEARCH_QUEUE_NAME,
+    (data) => {
+      const checked = mailSearchWorkItemSchema.safeParse(data);
+      if (!checked.success) return null;
+      const { workRunId, requestId, tenantId } = checked.data;
+      return { workRunId, requestId, tenantId };
+    },
+    { logger, workRuns },
+  );
 
-  logger.info("Worker started", { queues: [DEMO_QUEUE_NAME, REQUIREMENTS_QUEUE_NAME] });
+  const listeners: Listener[] = [demoListener, requirementsListener, mailSearchListener];
+
+  logger.info("Worker started", {
+    queues: [DEMO_QUEUE_NAME, REQUIREMENTS_QUEUE_NAME, MAIL_SEARCH_QUEUE_NAME],
+  });
 
   // A clean stop. Ctrl+C sends SIGINT; a restart after a file change, or a
   // hosting service stopping the program, sends SIGTERM. The worker takes no
@@ -169,6 +215,9 @@ function start() {
     stopping = true;
     logger.info("Worker stopping. Running work items are finished first.", { signal });
     Promise.all(listeners.map((listener) => listener.close()))
+      // Only when no item is running any more: a page that is finishing may
+      // still queue its next page.
+      .then(() => mailSearchQueue.close())
       .then(() => {
         logger.info("Worker stopped");
         process.exit(0);

@@ -7,12 +7,13 @@
 // The library is BullMQ. Its own word for a work item is "job". Ours is not:
 // in this product "job" always means a hiring job.
 //
-// There are two queues. `demo` has one kind of item that does no real work
+// There are three queues. `demo` has one kind of item that does no real work
 // and goes away with the demo. `requirements` is the first real one: an item
-// is one requirements draft for one job. Each kind of work gets its own
-// queue, because a queue hands out its items in the order they arrived and
-// has its own setting for how many run at the same time: a draft that HR is
-// watching must not wait behind hundreds of CVs.
+// is one requirements draft for one job. `mail-search` lists a job's emails:
+// an item is one page of one search. Each kind of work gets its own queue,
+// because a queue hands out its items in the order they arrived and has its
+// own setting for how many run at the same time: a draft that HR is watching
+// must not wait behind hundreds of CVs.
 
 import { Queue, UnrecoverableError, Worker, type Job } from "bullmq";
 import { z } from "zod";
@@ -136,12 +137,21 @@ export class WorkQueue<Item> {
   /**
    * Adds one item and returns the ID the queue gave it. With `delayMs` the
    * item is kept aside for that long before any worker may take it.
+   *
+   * With `id` the item gets that ID and not one the queue makes. The queue
+   * holds an ID once: adding a second item under an ID it still knows (the
+   * item is waiting, running, or among the finished ones it keeps) adds
+   * nothing, and the first item's ID is answered. That is how the same piece
+   * of work is never queued twice. An ID must not hold a colon.
    */
-  async add(item: Item, options?: { delayMs?: number }): Promise<string> {
+  async add(item: Item, options?: { delayMs?: number; id?: string }): Promise<string> {
     if (!this.ready) throw new QueueUnavailableError();
 
     try {
-      const queued = await this.queue.add(this.name, item, { delay: options?.delayMs });
+      const queued = await this.queue.add(this.name, item, {
+        delay: options?.delayMs,
+        jobId: options?.id,
+      });
       if (!queued.id) throw new Error("The queue gave the item no ID");
       return queued.id;
     } catch (error) {
@@ -248,6 +258,106 @@ export function createRequirementsWorker(
   return new Worker<RequirementsWorkItem, void, string>(REQUIREMENTS_QUEUE_NAME, run, {
     connection: { url: redisUrl },
     concurrency: REQUIREMENTS_AT_A_TIME,
+  });
+}
+
+// ---------------------------------------------------------------------------
+// The mail search queue
+// ---------------------------------------------------------------------------
+
+/** The name of the mail search queue. In Redis its keys start with `bull:mail-search:`. */
+export const MAIL_SEARCH_QUEUE_NAME = "mail-search";
+
+/**
+ * What a mail search work item carries: one page of one search. mailsift
+ * gives a list in pages of at most 100 emails, and one search is one run
+ * made of one item per page. The item of a page saves its emails and then
+ * queues the item of the next page, so companies take turns after every page
+ * and a retry repeats one page, not the whole search.
+ *
+ * - `workRunId`: the row in `work_runs` that HR sees as "Searching...".
+ * - `tenantId`: the company, taken by the API from the signed-in user.
+ * - `jobId`: the job whose emails are listed.
+ * - `requestId`: the ID of the API request that started the search.
+ * - `page`: which page this is, starting at 1.
+ * - `pageToken`: Gmail's mark for where this page starts, or null for the
+ *   first page. It is a random code made by Gmail. It holds no email text,
+ *   name or contact detail, which is why it may travel in an item beside
+ *   the IDs.
+ */
+export const mailSearchWorkItemSchema = z.object({
+  workRunId: z.uuid(),
+  tenantId: z.uuid(),
+  jobId: z.uuid(),
+  requestId: z.uuid(),
+  page: z.number().int().min(1).max(1000),
+  pageToken: z.string().min(1).max(4000).nullable(),
+});
+
+export type MailSearchWorkItem = z.infer<typeof mailSearchWorkItemSchema>;
+
+/** A mail search work item as the worker receives it. */
+export type QueuedMailSearchWorkItem = Job<MailSearchWorkItem, void, string>;
+
+/**
+ * How many times one page is tried in all. Only trouble that a second try
+ * can cure is tried again (mailsift or Google was away, Gmail said "slow
+ * down"); see the handler.
+ */
+export const MAIL_SEARCH_TRIES = 3;
+
+/**
+ * The wait before the second try of a page. It doubles: 5 seconds, then 10.
+ * Longer than a draft's waits, because Gmail's limit counts per minute.
+ */
+const MAIL_SEARCH_FIRST_WAIT_MS = 5000;
+
+/**
+ * How many pages one worker works on at the same moment. They are pages of
+ * different searches: a search never has two pages running, because a page
+ * is queued only when the one before it is saved. A page spends nearly all
+ * its time waiting for mailsift's answer. A starting number.
+ */
+export const MAIL_SEARCH_AT_A_TIME = 5;
+
+/**
+ * The ID a page's item gets in the queue: its run and its page number. The
+ * queue holds an ID once, so the same page of the same search is never
+ * queued twice, also when the item before it runs a second time.
+ */
+export function mailSearchItemId(workRunId: string, page: number): string {
+  return `${workRunId}-page-${page}`;
+}
+
+/**
+ * The adding side of the mail search queue. The API uses it to queue the
+ * first page of a search, and the worker to queue each next page.
+ */
+export class MailSearchQueue extends WorkQueue<MailSearchWorkItem> {
+  constructor(redisUrl: string, onTrouble: (error: Error) => void) {
+    super(MAIL_SEARCH_QUEUE_NAME, redisUrl, onTrouble, {
+      tries: MAIL_SEARCH_TRIES,
+      firstWaitMs: MAIL_SEARCH_FIRST_WAIT_MS,
+    });
+  }
+
+  /** Queues one page of a search, under the ID of its run and page. */
+  addPage(item: MailSearchWorkItem): Promise<string> {
+    return this.add(item, { id: mailSearchItemId(item.workRunId, item.page) });
+  }
+}
+
+/**
+ * The running side of the mail search queue, used by the worker. It hands
+ * each item to `run`, up to `MAIL_SEARCH_AT_A_TIME` of them side by side.
+ */
+export function createMailSearchWorker(
+  redisUrl: string,
+  run: (item: QueuedMailSearchWorkItem) => Promise<void>,
+): Worker<MailSearchWorkItem, void, string> {
+  return new Worker<MailSearchWorkItem, void, string>(MAIL_SEARCH_QUEUE_NAME, run, {
+    connection: { url: redisUrl },
+    concurrency: MAIL_SEARCH_AT_A_TIME,
   });
 }
 
