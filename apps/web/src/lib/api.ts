@@ -378,6 +378,86 @@ export function listDemoRuns(): Promise<{ runs: WorkRun[] }> {
 }
 
 /**
+ * Where the company's mailbox stands, as the Applications page of a job is
+ * told. It is the saved state; the live test is made on the Settings screen.
+ */
+export type JobMailboxState = "connected" | "access_ended" | "not_connected";
+
+/**
+ * One mail search of a job, as the API reports it from Postgres. The worker
+ * does the search, page by page, so a run is `waiting` or `running` until it
+ * is `done` or `failed`.
+ */
+export type MailSearchRun = {
+  id: string;
+  status: "waiting" | "running" | "done" | "failed";
+  /** Which try the page that runs now is on. */
+  attempt: number;
+  /** A short fixed word for why it failed, or null. */
+  error: string | null;
+  /** `list_capped` when the search stopped at its limit of emails, or null. */
+  note: string | null;
+  /** The run is unfinished and has not moved for too long. The API decides this. */
+  stuck: boolean;
+  createdAt: string;
+  finishedAt: string | null;
+};
+
+/** A job's email list as the Applications page shows it. */
+export type JobEmails = {
+  mailbox: { state: JobMailboxState; emailAddress: string | null };
+  search: {
+    /** The mailbox this job's list came from, or null while the job has no list. */
+    listedFrom: string | null;
+    /** The job has a list, and the mailbox connected now is another one. */
+    mailboxDiffers: boolean;
+    /** The posting date is so far back that mail older than about a year is left out. */
+    olderLeftOut: boolean;
+    /** The most emails one search lists. */
+    maxEmails: number;
+  };
+  /** The job's newest search, or null when it was never searched. */
+  run: MailSearchRun | null;
+  /** How many emails the job has listed. */
+  total: number;
+};
+
+/**
+ * Where a job's email list stands: the mailbox, the newest search and the
+ * total. A job that is not the company's gets an `ApiError` with status 404
+ * and the code `job_not_found`.
+ */
+export function getJobEmails(jobId: string): Promise<{ emails: JobEmails }> {
+  return apiFetch<{ emails: JobEmails }>(`/v1/jobs/${encodeURIComponent(jobId)}/emails`);
+}
+
+/**
+ * Starts a search of the company's mailbox for a job. `seenRunId` is the
+ * search the page is showing, or null when the job was never searched: the
+ * API starts a new search only when that is still the job's newest one.
+ *
+ * The answer always holds the list as it stands. `started` is false when
+ * nothing was started, because the page was behind or a search is already
+ * running. An `ApiError` with status 409 means the job is not open
+ * (`job_not_open`), no mailbox is connected (`mailbox_not_connected`), its
+ * access has ended (`mailbox_access_ended`) or it is another mailbox than
+ * the job's (`mailbox_differs`).
+ */
+export function startMailSearch(
+  jobId: string,
+  seenRunId: string | null,
+): Promise<{ started: boolean; emails: JobEmails }> {
+  return apiFetch<{ started: boolean; emails: JobEmails }>(
+    `/v1/jobs/${encodeURIComponent(jobId)}/emails/search`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ seenRunId }),
+    },
+  );
+}
+
+/**
  * Where a company's mailbox stands. `reconnect_needed`: Google no longer
  * accepts our access (the password changed, or access was removed), and
  * somebody must click Allow again.

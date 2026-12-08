@@ -1,7 +1,7 @@
-import { StepPlaceholder } from "@/components/step-placeholder";
+import { JobApplications } from "@/components/job-applications";
 
-// The "applications" step, at `/jobs/<id>/applications`. It has no screen of its own
-// yet; the task that builds it replaces the placeholder.
-export default function JobStepPage() {
-  return <StepPlaceholder step="applications" />;
+// Step 2, the applications, at `/jobs/<id>/applications`. The job's email
+// list is asked for only when this page is opened.
+export default function JobApplicationsPage() {
+  return <JobApplications />;
 }

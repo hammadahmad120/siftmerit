@@ -4,11 +4,7 @@ import Link from "next/link";
 import type { ReactNode } from "react";
 import { useJob } from "@/components/job-frame";
 import { JOB_STEPS, stepPath, stepStates, type StepKey } from "@/lib/job-steps";
-import { BUTTON_CLASSES, LINK_BUTTON_CLASSES } from "@/lib/styles";
-
-/** The look of a quiet button or link in the bar: an outline, no fill. */
-const QUIET_CLASSES =
-  "inline-block rounded-lg border border-brand-navy/30 px-4 py-2 text-sm font-medium hover:border-brand-navy focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-navy disabled:opacity-60";
+import { BUTTON_CLASSES, LINK_BUTTON_CLASSES, QUIET_BUTTON_CLASSES } from "@/lib/styles";
 
 /**
  * The step's own action, on the right of the bar: the thing that finishes
@@ -59,7 +55,7 @@ export function StepBar(props: {
     <div className="fixed inset-x-0 bottom-0 z-10 border-t border-brand-navy/15 bg-white/95 backdrop-blur">
       <div className="mx-auto flex w-full max-w-6xl flex-wrap items-center gap-x-4 gap-y-2 px-6 py-3">
         {before ? (
-          <Link href={stepPath(job.id, before.key)} className={QUIET_CLASSES}>
+          <Link href={stepPath(job.id, before.key)} className={QUIET_BUTTON_CLASSES}>
             <span aria-hidden="true">← </span>Back
           </Link>
         ) : null}
@@ -70,7 +66,7 @@ export function StepBar(props: {
         </div>
 
         {secondary ? (
-          <button type="button" onClick={secondary.onClick} className={QUIET_CLASSES}>
+          <button type="button" onClick={secondary.onClick} className={QUIET_BUTTON_CLASSES}>
             {secondary.label}
           </button>
         ) : null}

@@ -20,8 +20,8 @@ const DESCRIPTION_MAX = 20_000;
 /** When HR leaves the date as it is, mail is looked at from this many days back. */
 const DEFAULT_DAYS_BACK = 7;
 
-/** The furthest back the date may be. The mail search covers 365 days at most. */
-const MAX_DAYS_BACK = 365;
+/** The furthest back the date may be. The API has the same limit (`job.service.ts`). */
+const MAX_DAYS_BACK = 90;
 
 /**
  * The date `offsetDays` away from today on the user's own computer, in the

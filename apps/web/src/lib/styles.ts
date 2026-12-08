@@ -22,6 +22,13 @@ export const BUTTON_CLASSES =
   "rounded-lg bg-brand-navy text-sm font-medium text-brand-cream enabled:hover:bg-brand-light-navy focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-navy disabled:opacity-60";
 
 /**
+ * The look of a quiet button or link: an outline and no fill. For a second
+ * action that stands beside the main one, such as "Back" or "Search again".
+ */
+export const QUIET_BUTTON_CLASSES =
+  "inline-block rounded-lg border border-brand-navy/30 px-4 py-2 text-sm font-medium hover:border-brand-navy focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-navy disabled:opacity-60";
+
+/**
  * The look of a button that removes something or cuts something off, such as
  * "Disconnect": red, as people know it from other products. Two forms.
  *

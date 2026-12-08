@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { useMe } from "@/components/me-context";
+import { StateLabel } from "@/components/state-label";
 import {
   apiFailureMessage,
   checkMailbox,
@@ -190,37 +191,6 @@ function MailboxState() {
   );
 }
 
-/** The colours of a state label. The meaning of each is in `globals.css`. */
-const LABEL_TONES = {
-  green: "border-green-600/30 bg-green-50 text-green-800",
-  amber: "border-amber-600/30 bg-amber-50 text-amber-800",
-  red: "border-red-600/30 bg-red-50 text-red-700",
-  // Nothing is known yet: the page's own navy.
-  plain: "border-brand-navy/30 bg-white text-brand-light-navy",
-} as const;
-
-const DOT_TONES = {
-  green: "bg-green-600",
-  amber: "bg-amber-500",
-  red: "bg-red-600",
-  plain: "bg-brand-light-navy/50",
-} as const;
-
-/**
- * The small label that says how the mailbox stands, with a dot of the same
- * colour. The colour never stands alone: the words say the same.
- */
-function StateLabel({ tone, children }: { tone: keyof typeof LABEL_TONES; children: string }) {
-  return (
-    <span
-      className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-medium ${LABEL_TONES[tone]}`}
-    >
-      <span aria-hidden="true" className={`size-1.5 rounded-full ${DOT_TONES[tone]}`} />
-      {children}
-    </span>
-  );
-}
-
 /** The label above a connected mailbox's address, as the live test stands. */
 function LiveTestLabel({ liveTest }: { liveTest: LiveTest }) {
   return (
@@ -344,6 +314,10 @@ function DisconnectButton(props: { mailbox: Mailbox; onDisconnected: () => void 
         <p>
           Siftmerit will no longer read <span className="font-medium break-all">{mailbox.emailAddress}</span>
           . Its access is removed at Google too.
+        </p>
+        <p>
+          Jobs that have emails listed keep their lists, but cannot be searched until this mailbox
+          is connected again.
         </p>
         <p>You can connect a mailbox again at any time.</p>
       </ConfirmDialog>
