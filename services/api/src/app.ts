@@ -3,9 +3,11 @@ import {
   createQueueTroubleLogger,
   createSecretClient,
   DemoQueue,
+  JobEmailRepository,
   JobRepository,
   JobRequirementRepository,
   MailboxConnectionRepository,
+  MailSearchQueue,
   RequirementsQueue,
   WorkRunRepository,
   type Logger,
@@ -14,6 +16,7 @@ import cors from "cors";
 import express from "express";
 import type { Env } from "./config/env.js";
 import { createDemoWorkController } from "./controllers/demo-work.controller.js";
+import { createJobEmailsController } from "./controllers/job-emails.controller.js";
 import { createJobsController } from "./controllers/jobs.controller.js";
 import { createMailboxController } from "./controllers/mailbox.controller.js";
 import { createMeController } from "./controllers/me.controller.js";
@@ -26,12 +29,14 @@ import { TenantMemberRepository } from "./repositories/tenant-member.repository.
 import { TenantRepository } from "./repositories/tenant.repository.js";
 import { createDemoWorkRoutes } from "./routes/v1/demo-work.routes.js";
 import { healthRoutes } from "./routes/v1/health.routes.js";
+import { createJobEmailsRoutes } from "./routes/v1/job-emails.routes.js";
 import { createJobsRoutes } from "./routes/v1/jobs.routes.js";
 import { createMailboxRoutes } from "./routes/v1/mailbox.routes.js";
 import { createMeRoutes } from "./routes/v1/me.routes.js";
 import { createRequirementsRoutes } from "./routes/v1/requirements.routes.js";
 import { AuthService } from "./services/auth.service.js";
 import { DemoWorkService } from "./services/demo-work.service.js";
+import { JobEmailService } from "./services/job-email.service.js";
 import { JobService } from "./services/job.service.js";
 import { MailboxService } from "./services/mailbox.service.js";
 import { RequirementService } from "./services/requirement.service.js";
@@ -50,6 +55,7 @@ export function createApp(env: Env, logger: Logger) {
   const workRunRepository = new WorkRunRepository(db);
   const jobRepository = new JobRepository(db);
   const jobRequirementRepository = new JobRequirementRepository(db);
+  const jobEmailRepository = new JobEmailRepository(db);
   const mailboxConnectionRepository = new MailboxConnectionRepository(db);
   const requireUser = createAuthMiddleware(new AuthService(env));
   const requireTenant = createRequireTenantMiddleware(tenantMemberRepository);
@@ -60,6 +66,7 @@ export function createApp(env: Env, logger: Logger) {
   const onQueueTrouble = createQueueTroubleLogger(logger);
   const demoQueue = new DemoQueue(env.REDIS_URL, onQueueTrouble);
   const requirementsQueue = new RequirementsQueue(env.REDIS_URL, onQueueTrouble);
+  const mailSearchQueue = new MailSearchQueue(env.REDIS_URL, onQueueTrouble);
 
   // The companies' mailboxes: the mailsift client, which reads each company's
   // secret from the database when it needs a new pass. Nothing is asked of
@@ -114,6 +121,21 @@ export function createApp(env: Env, logger: Logger) {
           jobRequirementRepository,
           workRunRepository,
           requirementsQueue,
+        ),
+      ),
+    }),
+  );
+  v1.use(
+    createJobEmailsRoutes({
+      requireUser,
+      requireTenant,
+      jobEmailsController: createJobEmailsController(
+        new JobEmailService(
+          jobRepository,
+          jobEmailRepository,
+          workRunRepository,
+          mailboxConnectionRepository,
+          mailSearchQueue,
         ),
       ),
     }),

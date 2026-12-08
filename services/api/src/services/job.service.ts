@@ -19,8 +19,13 @@ const PHRASE_MAX = 100;
 /** When no posting date is sent, mail is looked at from this many days back. */
 const DEFAULT_DAYS_BACK = 7;
 
-/** The furthest back a posting date may be. mailsift searches 365 days at most. */
-const MAX_DAYS_BACK = 365;
+/**
+ * The furthest back a posting date may be. A job advert older than three
+ * months is rare. The mail search itself can go back about a year, which is
+ * mailsift's limit, and guards that limit itself for a job that stays open
+ * long (`mailSearchStart` in core).
+ */
+const MAX_DAYS_BACK = 90;
 
 /** How many jobs the list holds. There is no paging yet. */
 const LIST_LIMIT = 100;

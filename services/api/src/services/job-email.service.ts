@@ -1,0 +1,299 @@
+import {
+  MAIL_SEARCH_MAX_PAGES,
+  MAIL_SEARCH_PAGE_SIZE,
+  MAIL_SEARCH_STALE_AFTER_MS,
+  mailSearchStart,
+  QueueUnavailableError,
+  sameMailboxAddress,
+  WorkRunAlreadyActiveError,
+  type JobEmailRepository,
+  type JobRepository,
+  type JobRow,
+  type MailboxConnectionRepository,
+  type MailboxConnectionRow,
+  type MailSearchQueue,
+  type WorkRunRepository,
+  type WorkRunRow,
+} from "@siftmerit/core";
+import { z } from "zod";
+import { ConflictError, NotFoundError, ServiceUnavailableError } from "../lib/errors.js";
+
+/**
+ * What a caller sends to start a search: the search the page was looking at
+ * when the button was clicked, by its run's ID. Null, or nothing, when the
+ * page showed a job that was never searched. The company and the job are not
+ * part of it: the company comes from the sign-in check and the job from the
+ * address.
+ */
+export const startSearchRequestSchema = z.object({
+  seenRunId: z.uuid().nullable().optional(),
+});
+
+/**
+ * Where the company's mailbox stands, as it is saved. No live test is made
+ * for this answer; the Settings screen does that.
+ *
+ *   connected      a mailbox is connected, and nothing says its access ended
+ *   access_ended   Google no longer accepts the mailbox secret: reconnect it
+ *   not_connected  the company has no mailbox
+ */
+export type MailboxStateView = "connected" | "access_ended" | "not_connected";
+
+/** What the web app may know about a search run. The company ID is left out. */
+export type MailSearchRunView = {
+  id: string;
+  /** `waiting`, `running`, `done` or `failed`. */
+  status: string;
+  /** Which try the page that runs now is on. 0 until a worker has started. */
+  attempt: number;
+  /** A short fixed word for why it failed, or null. */
+  error: string | null;
+  /** `list_capped` when the search stopped at its limit of emails, or null. */
+  note: string | null;
+  /**
+   * The run is unfinished and has not changed for too long: nobody is working
+   * on it. Decided here, with the server's clock. The next start closes it.
+   */
+  stuck: boolean;
+  createdAt: string;
+  finishedAt: string | null;
+};
+
+/** A job's email list as the Applications page shows it. */
+export type JobEmailsView = {
+  mailbox: {
+    state: MailboxStateView;
+    /** The connected mailbox's address, or null when none is connected. */
+    emailAddress: string | null;
+  };
+  search: {
+    /**
+     * The mailbox this job's list came from, or null while the job has no
+     * list. A job's list belongs to one mailbox.
+     */
+    listedFrom: string | null;
+    /** The job has a list, and the mailbox connected now is another one. */
+    mailboxDiffers: boolean;
+    /**
+     * The job's posting date is so far back that a search has to start
+     * later: mail older than about a year is not searched.
+     */
+    olderLeftOut: boolean;
+    /** The most emails one search lists. */
+    maxEmails: number;
+  };
+  /** The job's newest search, or null when it was never searched. */
+  run: MailSearchRunView | null;
+  /** How many emails the job has listed, from every search so far. */
+  total: number;
+};
+
+const UNFINISHED = new Set(["waiting", "running"]);
+
+function toRunView(row: WorkRunRow, now: number): MailSearchRunView {
+  return {
+    id: row.id,
+    status: row.status,
+    attempt: row.attempt,
+    error: row.error,
+    note: row.note,
+    stuck:
+      UNFINISHED.has(row.status) && now - Date.parse(row.updated_at) > MAIL_SEARCH_STALE_AFTER_MS,
+    createdAt: row.created_at,
+    finishedAt: row.finished_at,
+  };
+}
+
+function toView(
+  job: JobRow,
+  connection: MailboxConnectionRow | null,
+  run: WorkRunRow | null,
+  total: number,
+): JobEmailsView {
+  const now = new Date();
+  let state: MailboxStateView = "not_connected";
+  if (connection) state = connection.status === "reconnect_needed" ? "access_ended" : "connected";
+
+  return {
+    mailbox: { state, emailAddress: connection?.email_address ?? null },
+    search: {
+      listedFrom: job.mailbox_address,
+      mailboxDiffers:
+        job.mailbox_address !== null &&
+        connection !== null &&
+        !sameMailboxAddress(job.mailbox_address, connection.email_address),
+      olderLeftOut: mailSearchStart(job.posting_date, now).olderLeftOut,
+      maxEmails: MAIL_SEARCH_MAX_PAGES * MAIL_SEARCH_PAGE_SIZE,
+    },
+    run: run ? toRunView(run, now.getTime()) : null,
+    total,
+  };
+}
+
+function jobNotFound(): NotFoundError {
+  return new NotFoundError("This job does not exist.", "job_not_found");
+}
+
+/**
+ * The emails of a job: what the Applications page shows, and the start of a
+ * mail search.
+ *
+ * This service reads no mail itself. For a search it saves a run's row and
+ * queues the work item of the first page; the worker, a separate program,
+ * asks the mailbox a moment later and saves one row per email.
+ *
+ * The functions here are the actions behind the buttons of the screen. A
+ * later chat agent calls the same functions.
+ *
+ * In every function `tenantId` must come from the sign-in check, never from
+ * the request.
+ */
+export class JobEmailService {
+  constructor(
+    private readonly jobs: JobRepository,
+    private readonly jobEmails: JobEmailRepository,
+    private readonly workRuns: WorkRunRepository,
+    private readonly connections: MailboxConnectionRepository,
+    private readonly queue: MailSearchQueue,
+  ) {}
+
+  /**
+   * A job's email list: where the company's mailbox stands, the job's newest
+   * search, and how many emails are listed. All come in one answer on
+   * purpose: the page asks this while a search runs, and sees the count grow
+   * and the run end in the same answer.
+   *
+   * An ID that does not exist, an ID of another company's job and text that
+   * is no ID at all get the same "not found" answer, as for the job itself.
+   */
+  async get(tenantId: string, jobId: string): Promise<JobEmailsView> {
+    if (!z.uuid().safeParse(jobId).success) throw jobNotFound();
+
+    const job = await this.jobs.findById(tenantId, jobId);
+    if (!job) throw jobNotFound();
+    return this.view(tenantId, job);
+  }
+
+  /**
+   * Starts a mail search for a job, or leaves things as they are. Either way
+   * it answers with the job's email list as it stands afterwards. The order
+   * matters:
+   *
+   * 1. The job must be the company's and open: its requirements are
+   *    confirmed, and it is not closed. Otherwise 409.
+   * 2. The company must have a mailbox whose access has not ended, and it
+   *    must be the mailbox the job's list came from, if the job has a list.
+   *    Otherwise 409, each with its own code. The worker checks the same
+   *    again at the moment it reads; this check is for an early, clear answer.
+   * 3. The guard. `seenRunId` names the search the page was showing when the
+   *    button was clicked. A search is started only when that is still the
+   *    job's newest one. If something newer exists (a second tab started a
+   *    search, or the click arrived twice), nothing is started: "Try again"
+   *    never runs after a search that ended well in the meantime.
+   * 4. A search that stopped moving long ago is closed, so one stuck run
+   *    cannot block the button for ever. A search that is still moving is
+   *    left alone, and nothing is started beside it.
+   * 5. The run's row is saved, with the status `waiting`. What HR sees lives
+   *    in Postgres, so the row must exist before any work can. The database
+   *    allows one unfinished search per job: of two clicks at the same
+   *    moment one row is refused, and that click starts nothing.
+   * 6. Then the work item of page 1 is queued. It carries IDs only.
+   * 7. If queuing fails, the row is marked failed, so it does not say
+   *    "waiting" for work that will never come.
+   *
+   * A start that the guard or the database turned down is not an error: the
+   * answer says `started: false` and holds the current state, which the page
+   * then shows.
+   */
+  async startSearch(
+    tenantId: string,
+    requestId: string,
+    jobId: string,
+    seenRunId: string | null,
+  ): Promise<{ started: boolean; emails: JobEmailsView }> {
+    if (!z.uuid().safeParse(jobId).success) throw jobNotFound();
+
+    const [job, connection, newest] = await Promise.all([
+      this.jobs.findById(tenantId, jobId),
+      this.connections.find(tenantId),
+      this.workRuns.findNewestForJob(tenantId, jobId, "mail_search"),
+    ]);
+    if (!job) throw jobNotFound();
+    if (job.status !== "open") {
+      throw new ConflictError(
+        "This job is not open. Confirm its requirements first.",
+        "job_not_open",
+      );
+    }
+
+    if (!connection) {
+      throw new ConflictError("No mailbox is connected.", "mailbox_not_connected");
+    }
+    if (connection.status === "reconnect_needed") {
+      throw new ConflictError(
+        "Access to the mailbox has ended. Reconnect it in Settings.",
+        "mailbox_access_ended",
+      );
+    }
+    if (
+      job.mailbox_address !== null &&
+      !sameMailboxAddress(job.mailbox_address, connection.email_address)
+    ) {
+      throw new ConflictError(
+        "This job's emails were listed from another mailbox.",
+        "mailbox_differs",
+      );
+    }
+
+    // The guard: the page must have been looking at the newest search.
+    if ((newest?.id ?? null) !== seenRunId) {
+      return { started: false, emails: await this.view(tenantId, job) };
+    }
+
+    await this.workRuns.closeStale(tenantId, "mail_search", MAIL_SEARCH_STALE_AFTER_MS, jobId);
+
+    let run: WorkRunRow;
+    try {
+      run = await this.workRuns.insert(tenantId, "mail_search", jobId);
+    } catch (error) {
+      if (error instanceof WorkRunAlreadyActiveError) {
+        // A search of this job is waiting or running, and it is still moving.
+        return { started: false, emails: await this.view(tenantId, job) };
+      }
+      throw error;
+    }
+
+    try {
+      await this.queue.addPage({
+        workRunId: run.id,
+        tenantId,
+        jobId,
+        requestId,
+        page: 1,
+        pageToken: null,
+      });
+    } catch (error) {
+      if (error instanceof QueueUnavailableError) {
+        await this.workRuns.markFailed(tenantId, run.id, "queue_unavailable");
+        throw new ServiceUnavailableError(
+          "The work queue cannot be reached. Try again in a moment.",
+          "queue_unavailable",
+        );
+      }
+      throw error;
+    }
+
+    return { started: true, emails: await this.view(tenantId, job) };
+  }
+
+  /** Reads what the page shows for a job that is known to be the company's. */
+  private async view(tenantId: string, job: JobRow): Promise<JobEmailsView> {
+    // Asked side by side: the three do not depend on each other.
+    const [connection, run, total] = await Promise.all([
+      this.connections.find(tenantId),
+      this.workRuns.findNewestForJob(tenantId, job.id, "mail_search"),
+      this.jobEmails.countForJob(tenantId, job.id),
+    ]);
+    return toView(job, connection, run, total);
+  }
+}

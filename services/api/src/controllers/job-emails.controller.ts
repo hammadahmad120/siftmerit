@@ -1,0 +1,77 @@
+import type { NextFunction, Request, Response } from "express";
+import { UnauthorizedError } from "../lib/errors.js";
+import { startSearchRequestSchema, type JobEmailService } from "../services/job-email.service.js";
+import { routeParam } from "./jobs.controller.js";
+
+/**
+ * The addresses for a job's email list. It gives back a group of functions,
+ * one per address.
+ *
+ * All need a signed-in user: `req.tenantId` is set by the two sign-in steps
+ * that run before. The company is never read from the request. No answer
+ * holds an email's subject or sender yet, only counts; log lines hold IDs.
+ */
+export function createJobEmailsController(jobEmailService: JobEmailService) {
+  return {
+    /**
+     * `GET /v1/jobs/:jobId/emails`: where the company's mailbox stands, the
+     * job's newest mail search (or null) and how many emails are listed. A
+     * job that is not the company's: 404.
+     */
+    get: async (req: Request, res: Response, next: NextFunction) => {
+      try {
+        if (!req.tenantId) {
+          throw new UnauthorizedError();
+        }
+
+        const emails = await jobEmailService.get(req.tenantId, routeParam(req.params.jobId));
+        res.json({ emails });
+      } catch (error) {
+        next(error);
+      }
+    },
+
+    /**
+     * `POST /v1/jobs/:jobId/emails/search`: starts a mail search for the job.
+     * The body holds `seenRunId`: the ID of the search the page was showing,
+     * or null when the job was never searched.
+     *
+     * 202, "accepted", when a search was started: the run is saved and its
+     * first work item is in the queue, but no email is listed yet. 200 when
+     * nothing was started because the page was not showing the newest search
+     * or a search is already running; the answer then holds the state as it
+     * is. 409 when the job is not open, no mailbox is connected, its access
+     * has ended or it is another mailbox than the job's; 503 when the queue
+     * cannot be reached.
+     */
+    startSearch: async (req: Request, res: Response, next: NextFunction) => {
+      try {
+        if (!req.tenantId) {
+          throw new UnauthorizedError();
+        }
+
+        const jobId = routeParam(req.params.jobId);
+        // `req.body` is undefined when the request has no JSON body.
+        const request = startSearchRequestSchema.parse(req.body ?? {});
+
+        const answer = await jobEmailService.startSearch(
+          req.tenantId,
+          req.requestId,
+          jobId,
+          request.seenRunId ?? null,
+        );
+        // IDs only. `jobId` is the job's own ID here: the service found the job with it.
+        if (answer.started) {
+          req.log.info("mail search queued", { jobId, workRunId: answer.emails.run?.id });
+        } else {
+          req.log.info("mail search not started: the page was not showing the newest search", {
+            jobId,
+          });
+        }
+        res.status(answer.started ? 202 : 200).json(answer);
+      } catch (error) {
+        next(error);
+      }
+    },
+  };
+}
