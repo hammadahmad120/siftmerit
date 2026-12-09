@@ -1,7 +1,14 @@
 "use client";
 
 import { usePathname } from "next/navigation";
-import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useState,
+  type ReactNode,
+} from "react";
 import { ApiError, apiFailureMessage, getJob, type Job, type JobState } from "@/lib/api";
 import { StatusLabel } from "@/components/job-list";
 import { JobPath } from "@/components/job-path";
@@ -15,13 +22,18 @@ type Loaded =
   | { kind: "failed"; message: string };
 
 /**
- * What every step of a job can ask for: the job, and a way to say that a
- * step changed where the job stands (its requirements were confirmed, or
- * opened for editing again).
+ * What every step of a job can ask for: the job, and two ways to say that a
+ * step changed where the job stands.
+ *
+ * - `setJobState`: its requirements were confirmed, or opened for editing
+ *   again.
+ * - `setEmailsIn`: how many of its listed emails are in, after a mail search
+ *   or a "Leave out". The row of steps opens CV reading with the first one.
  */
 type JobContextValue = {
   job: Job;
   setJobState: (change: JobState) => void;
+  setEmailsIn: (emailsIn: number) => void;
 };
 
 const JobContext = createContext<JobContextValue | null>(null);
@@ -54,6 +66,16 @@ export function useJob(): JobContextValue {
 export function JobFrame({ jobId, children }: { jobId: string; children: ReactNode }) {
   const [state, setState] = useState<Loaded>({ kind: "loading" });
   const pathname = usePathname();
+
+  // It stands above the early returns below, as every hook must. The same
+  // number again changes nothing, so the steps are not drawn anew for it.
+  const setEmailsIn = useCallback((emailsIn: number) => {
+    setState((current) =>
+      current.kind === "ok" && current.job.emailsIn !== emailsIn
+        ? { kind: "ok", job: { ...current.job, emailsIn } }
+        : current,
+    );
+  }, []);
 
   useEffect(() => {
     // If the page is left before the answer arrives, the answer is dropped.
@@ -93,14 +115,14 @@ export function JobFrame({ jobId, children }: { jobId: string; children: ReactNo
 
   const { job } = state;
 
-  // Only the two fields that a step can change are put into the job.
+  // Only the two fields that confirming, or going back, changes are put into the job.
   const setJobState = (change: JobState) =>
     setState((current) =>
       current.kind === "ok" ? { kind: "ok", job: { ...current.job, ...change } } : current,
     );
 
   return (
-    <JobContext.Provider value={{ job, setJobState }}>
+    <JobContext.Provider value={{ job, setJobState, setEmailsIn }}>
       {/*
         The room at the bottom is for the bar with the buttons, which lies
         over the page. The frame takes the full width of the page; a step
@@ -113,7 +135,7 @@ export function JobFrame({ jobId, children }: { jobId: string; children: ReactNo
         </div>
 
         <div className="max-w-4xl">
-          <JobPath jobId={job.id} states={stepStates(job.status)} viewing={stepOfPath(pathname)} />
+          <JobPath jobId={job.id} states={stepStates(job)} viewing={stepOfPath(pathname)} />
         </div>
 
         <div className="mt-8">{children}</div>

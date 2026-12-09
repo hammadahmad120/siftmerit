@@ -1,14 +1,16 @@
 "use client";
 
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import {
   ApiError,
   apiFailureMessage,
   getGroupEmails,
   getJobEmailLines,
+  setEmailsLeftOut,
   type EmailDetails,
   type EmailLine,
   type GroupEmail,
+  type LeaveOutTarget,
 } from "@/lib/api";
 import { QUIET_BUTTON_CLASSES } from "@/lib/styles";
 
@@ -39,9 +41,47 @@ type Group =
 /** The lines that are open, by their key. */
 type OpenGroups = { for: string; byKey: Map<string, Group> };
 
+/**
+ * What every row needs to draw its "Leave out" or "Put back" button.
+ *
+ * A row is named by a short text: `email:<id>` for one email, `line:<key>`
+ * for a line of several. The names say whose click is on its way and whose
+ * click failed.
+ */
+type Actions = {
+  /** HR may leave out and put back. False: the rows have no button. */
+  canChange: boolean;
+  /** No button reacts now: a click is on its way, or the lines are being loaded anew. */
+  off: boolean;
+  /** The row whose click is on its way, or null. */
+  busyAt: string | null;
+  /** The last click that failed, and the row it was made on. */
+  problem: { at: string; message: string } | null;
+  /** A click on one email: `leftOut` is what it should be afterwards. */
+  onEmail: (lineKey: string, emailId: string, leftOut: boolean) => void;
+  /** A click on a line of several. */
+  onLine: (line: EmailLine, leftOut: boolean) => void;
+};
+
+function emailRowName(emailId: string): string {
+  return `email:${emailId}`;
+}
+
+function lineRowName(key: string): string {
+  return `line:${key}`;
+}
+
 /** "1 email" or "64 emails". */
 function emailCount(count: number): string {
   return `${count.toLocaleString()} ${count === 1 ? "email" : "emails"}`;
+}
+
+/** "21 emails", or "21 emails · 1 left out" for a line with some of its emails left out. */
+function lineCount(line: EmailLine): string {
+  const some = line.leftOutCount > 0 && line.leftOutCount < line.count;
+  return some
+    ? `${emailCount(line.count)} · ${line.leftOutCount.toLocaleString()} left out`
+    : emailCount(line.count);
 }
 
 /** A day as "3 Dec", with the year when it is not this year. In the reader's own time zone. */
@@ -84,8 +124,21 @@ function addNew<Item>(shown: Item[], more: Item[], idOf: (item: Item) => string)
  * has is a line of its own, with its sender and date in view, so the odd
  * ones stand out.
  *
- * HR can look and change nothing here. Leaving emails out comes with the
- * next task, as a button at the end of each row.
+ * Every listed email is in from the start: its CV will be read. HR leaves
+ * out what is no application, with the button at the end of a row: one
+ * email, or a whole line. What is left out turns grey where it stands and
+ * its button becomes "Put back"; nothing moves and nothing is deleted. A
+ * line that is left out as a whole stays left out for later mail with the
+ * same subject, and its row says so.
+ *
+ * A click on one email is sent with the email's ID. A click on a line is
+ * sent with the line's key and the word in the search box, and acts on the
+ * emails the line shows. The API answers with the job's new counts, which
+ * go to the parent (`onCounts`); the row's own look is changed here, from
+ * what was asked, so the list is not loaded again after a click.
+ *
+ * One click is sent at a time. Two answers that cross could leave an older
+ * count on the page.
  *
  * Nothing is loaded whole. The page gets 50 lines and "Show more" gets the
  * next 50; an opened line does the same with its emails. The search box
@@ -97,8 +150,20 @@ function addNew<Item>(shown: Item[], more: Item[], idOf: (item: Item) => string)
  * parent changes it when a mail search ends, and never while one runs: the
  * list is loaded anew then, and lines do not jump while HR reads.
  */
-export function JobEmailList(props: { jobId: string; total: number; version: string }) {
-  const { jobId, total, version } = props;
+export function JobEmailList(props: {
+  jobId: string;
+  /** The job's emails, and how many of them are left out. */
+  total: number;
+  leftOut: number;
+  /** How many emails the newest search saved already left out, because of their subject. */
+  leftOutBySubject: number;
+  version: string;
+  /** HR may leave out and put back: the job is open. */
+  canChange: boolean;
+  /** Told after every click: the job's emails, and how many are left out now. */
+  onCounts: (counts: { total: number; leftOut: number }) => void;
+}) {
+  const { jobId, total, leftOut, leftOutBySubject, version, canChange, onCounts } = props;
   const baseId = useId();
 
   // What stands in the box, and the word the list is asked with: the box's
@@ -116,6 +181,9 @@ export function JobEmailList(props: { jobId: string; total: number; version: str
   const [moreBusy, setMoreBusy] = useState(false);
   const [moreProblem, setMoreProblem] = useState<string | null>(null);
   const [groups, setGroups] = useState<OpenGroups>({ for: listKey, byKey: new Map() });
+  // The row whose "Leave out" or "Put back" is on its way, and the last click that failed.
+  const [busyAt, setBusyAt] = useState<string | null>(null);
+  const [clickProblem, setClickProblem] = useState<Actions["problem"]>(null);
 
   // Whether the list is still shown, and what it is loaded for right now. An
   // answer that arrives for an older question changes nothing.
@@ -217,6 +285,9 @@ export function JobEmailList(props: { jobId: string; total: number; version: str
       changeGroup(asked, key, () => null);
       return;
     }
+    // While a "Leave out" is on its way no line is opened: its emails could
+    // be read a moment before the click lands, and show the old state.
+    if (busyAt !== null) return;
     changeGroup(asked, key, () => ({ kind: "loading" }));
     try {
       const answer = await getGroupEmails(jobId, key, { search: word });
@@ -274,9 +345,113 @@ export function JobEmailList(props: { jobId: string; total: number; version: str
     }
   }
 
+  /** Changes one line of the list `asked`, and nothing when the list has moved on. */
+  function changeLine(asked: string, key: string, change: (line: EmailLine) => EmailLine) {
+    setLoaded((current) =>
+      current?.kind === "ok" && current.for === asked
+        ? {
+            ...current,
+            lines: current.lines.map((line) => (line.key === key ? change(line) : line)),
+          }
+        : current,
+    );
+  }
+
+  /**
+   * Sends one "Leave out" or "Put back" and hands the job's new counts to
+   * the parent. It answers with what the API said, or null when the click
+   * was not made or failed; the failure then stands at the row `at`.
+   */
+  async function sendClick(at: string, target: LeaveOutTarget, toLeftOut: boolean) {
+    if (busyAt !== null) return null;
+    setBusyAt(at);
+    setClickProblem(null);
+    try {
+      const answer = await setEmailsLeftOut(jobId, target, toLeftOut);
+      if (!shownRef.current) return null;
+      onCounts({ total: answer.total, leftOut: answer.leftOut });
+      return answer;
+    } catch (error) {
+      if (shownRef.current && !(error instanceof ApiError && error.status === 401)) {
+        setClickProblem({ at, message: apiFailureMessage(error) });
+      }
+      return null;
+    } finally {
+      if (shownRef.current) setBusyAt(null);
+    }
+  }
+
+  /**
+   * A click on one email: a line of one, or an email inside an opened line.
+   * `lineKey` is the line it stands in, whose numbers change with it.
+   */
+  async function clickEmail(lineKey: string, emailId: string, toLeftOut: boolean) {
+    const asked = listKey;
+    const answer = await sendClick(emailRowName(emailId), { emailId }, toLeftOut);
+    if (!answer) return;
+
+    changeLine(asked, lineKey, (line) => {
+      // A line of one is as its email is. In a line of several the count
+      // moves by what really changed: 0 when the email already was so.
+      const moved = toLeftOut ? answer.changed : -answer.changed;
+      const leftOutCount =
+        line.count === 1
+          ? Number(toLeftOut)
+          : Math.min(line.count, Math.max(0, line.leftOutCount + moved));
+      return { ...line, leftOutCount, subjectLeftOut: answer.subjectLeftOut };
+    });
+    changeGroup(asked, lineKey, (group) =>
+      group?.kind === "ok"
+        ? {
+            ...group,
+            emails: group.emails.map((email) =>
+              email.id === emailId ? { ...email, leftOut: toLeftOut } : email,
+            ),
+          }
+        : (group ?? null),
+    );
+  }
+
+  /**
+   * A click on a line of several. It acts on the emails the line shows:
+   * with a word in the search box, on those that match it. Afterwards every
+   * one of them is as asked.
+   */
+  async function clickLine(line: EmailLine, toLeftOut: boolean) {
+    const asked = listKey;
+    const answer = await sendClick(
+      lineRowName(line.key),
+      { key: line.key, search: word === "" ? null : word },
+      toLeftOut,
+    );
+    if (!answer) return;
+
+    changeLine(asked, line.key, (now) => ({
+      ...now,
+      leftOutCount: toLeftOut ? now.count : 0,
+      subjectLeftOut: answer.subjectLeftOut,
+    }));
+    changeGroup(asked, line.key, (group) =>
+      group?.kind === "ok"
+        ? { ...group, emails: group.emails.map((email) => ({ ...email, leftOut: toLeftOut })) }
+        : (group ?? null),
+    );
+  }
+
   // The lines on the page are those of an older question until the new
   // answer is there. They stay in view, paler, so the card does not jump.
   const behind = loaded !== null && loaded.for !== listKey;
+
+  const actions: Actions = {
+    canChange,
+    // Lines of an older question are not clicked on: the click would be sent
+    // with the new word and act on other emails than the ones in view.
+    off: busyAt !== null || behind,
+    busyAt,
+    problem: clickProblem,
+    onEmail: (lineKey, emailId, toLeftOut) => void clickEmail(lineKey, emailId, toLeftOut),
+    onLine: (line, toLeftOut) => void clickLine(line, toLeftOut),
+  };
 
   return (
     <section
@@ -286,7 +461,10 @@ export function JobEmailList(props: { jobId: string; total: number; version: str
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-brand-navy/10 px-6 py-4">
         <h3 id={`${baseId}-heading`} className="font-semibold">
           Emails found{" "}
-          <span className="font-normal text-brand-light-navy">· {total.toLocaleString()}</span>
+          <span className="font-normal text-brand-light-navy">
+            · {total.toLocaleString()}
+            {leftOut > 0 ? ` · ${leftOut.toLocaleString()} left out` : ""}
+          </span>
         </h3>
         <input
           type="search"
@@ -298,6 +476,18 @@ export function JobEmailList(props: { jobId: string; total: number; version: str
           className="w-full rounded-lg border border-brand-navy/30 bg-white px-3 py-1.5 text-sm focus:outline-2 focus:outline-brand-navy sm:w-72"
         />
       </div>
+
+      {/*
+        A real applicant can write a subject HR left out. So mail that a
+        search left out by its subject is never left out without a word.
+      */}
+      {leftOutBySubject > 0 ? (
+        <p className="border-b border-brand-navy/10 bg-brand-cream px-6 py-3 text-sm">
+          The last search left out {emailCount(leftOutBySubject)}, because you had left out{" "}
+          {leftOutBySubject === 1 ? "its" : "their"} subject.{" "}
+          {leftOutBySubject === 1 ? "It is" : "They are"} marked &quot;New&quot; in the list.
+        </p>
+      ) : null}
 
       {/* `aria-live` makes a screen reader say when the lines have changed. */}
       <div aria-live="polite" aria-busy={loaded === null || behind}>
@@ -329,12 +519,7 @@ export function JobEmailList(props: { jobId: string; total: number; version: str
             {loaded.lines.map((line, index) =>
               line.email !== null ? (
                 <li key={`line:${line.key}`}>
-                  <SingleEmailRow
-                    subject={shownSubject(line.subject)}
-                    details={line.email}
-                    isNew={line.newCount > 0}
-                    time={line.newestReceivedAt}
-                  />
+                  <SingleEmailRow line={line} email={line.email} actions={actions} />
                 </li>
               ) : (
                 <li key={`line:${line.key}`}>
@@ -342,6 +527,7 @@ export function JobEmailList(props: { jobId: string; total: number; version: str
                     line={line}
                     group={open.get(line.key)}
                     panelId={`${baseId}-group-${index}`}
+                    actions={actions}
                     onToggle={() => void toggleGroup(line.key)}
                     onShowMore={() => void showMoreEmails(line.key)}
                   />
@@ -378,14 +564,78 @@ function NewMark({ children }: { children: string }) {
   );
 }
 
+/** What is left out is greyed where it stands. Its button and its label keep their full colour. */
+const LEFT_OUT_LOOK = "opacity-50";
+
+/**
+ * The end of every row: the "Left out" label on what is left out, and the
+ * button, "Leave out" or "Put back". The button has one width for both
+ * words, so the parts of all rows stay in line.
+ *
+ * `what` names what the click acts on for a screen reader, which hears the
+ * button without its row: "this email", "the 21 emails with this subject".
+ */
+function RowAction(props: {
+  leftOut: boolean;
+  what: string;
+  /** The row's name, as `Actions` knows it. */
+  at: string;
+  actions: Actions;
+  /** Also off while the row's own emails are on their way. */
+  off?: boolean;
+  /** On a phone the label is left away: the grey row and "Put back" say the same. */
+  labelFromTablet?: boolean;
+  onClick: () => void;
+}) {
+  const { leftOut, what, at, actions, off = false, labelFromTablet = false, onClick } = props;
+  const busy = actions.busyAt === at;
+  const word = leftOut ? "Put back" : "Leave out";
+
+  return (
+    <span className="flex shrink-0 items-center justify-end gap-2">
+      {leftOut ? (
+        <span
+          className={`shrink-0 rounded-full bg-brand-navy/10 px-2 py-0.5 text-xs font-medium text-brand-light-navy ${
+            labelFromTablet ? "hidden sm:inline" : ""
+          }`}
+        >
+          Left out
+        </span>
+      ) : null}
+      {actions.canChange ? (
+        <button
+          type="button"
+          onClick={onClick}
+          disabled={actions.off || off}
+          aria-label={`${word} ${what}`}
+          className="w-20 shrink-0 rounded-md border border-brand-navy/30 bg-white py-1 text-center text-xs font-medium enabled:hover:border-brand-navy focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-navy disabled:opacity-60"
+        >
+          {busy ? "Saving..." : word}
+        </button>
+      ) : null}
+    </span>
+  );
+}
+
+/** A click that failed, under the row it was made on. */
+function RowProblem({ at, actions }: { at: string; actions: Actions }) {
+  if (actions.problem?.at !== at) return null;
+  return (
+    <p role="alert" className="mt-1 text-right text-xs text-red-700">
+      {actions.problem.message}
+    </p>
+  );
+}
+
 // A row has no headings over its parts, so each part must say by its own
 // form what it is: an address has its "@", a file has a paperclip in front
-// and its ending (".pdf"), a time reads as a time, and the link says "Gmail"
-// with the sign for "opens elsewhere".
+// and its ending (".pdf"), a time reads as a time, the link says "Gmail"
+// with the sign for "opens elsewhere", and the button says what it does.
 //
-// On a phone a row shows only what HR needs to judge an email: who, which
-// file and which day. The address and the time of day are left out there,
-// and the link is its sign alone.
+// On a phone or a small tablet a row shows only what HR needs to judge an
+// email: who, which file and which day, and the button under the day. The
+// address and the time of day are left out there, and the link is its sign
+// alone.
 
 /**
  * The email's files: a paperclip and the first name, and "+2" when there are
@@ -413,17 +663,17 @@ function FileNames({ names, className = "" }: { names: string[]; className?: str
 }
 
 /**
- * The end of a row: the "New" mark, when the email was received, and the
- * link that opens it in Gmail. A phone gets the day alone and the link as a
- * sign.
+ * The facts at the end of a row: the "New" mark, when the email was
+ * received, and the link that opens it in Gmail. A phone gets the day alone
+ * and the link as a sign.
  */
 function RowEnd(props: { isNew: boolean; time: string; link: string | null }) {
   return (
     <span className="flex shrink-0 items-center justify-end gap-2 text-sm text-brand-light-navy">
       {props.isNew ? <NewMark>New</NewMark> : null}
       <time dateTime={props.time} title={new Date(props.time).toLocaleString()}>
-        <span className="md:hidden">{shortDay(props.time)}</span>
-        <span className="hidden md:inline">{dayAndTime(props.time)}</span>
+        <span className="lg:hidden">{shortDay(props.time)}</span>
+        <span className="hidden lg:inline">{dayAndTime(props.time)}</span>
       </time>
       {props.link ? (
         <a
@@ -434,7 +684,7 @@ function RowEnd(props: { isNew: boolean; time: string; link: string | null }) {
           title="Open this email in Gmail"
           className="inline-flex items-center gap-1 rounded font-medium text-brand-purple hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-navy"
         >
-          <span className="hidden md:inline">Gmail</span>
+          <span className="hidden lg:inline">Gmail</span>
           <svg aria-hidden="true" viewBox="0 0 16 16" className="size-3.5">
             <path
               d="M6.5 3.5h-3v9h9v-3M9.5 3.5h3v3M12.5 3.5l-5.5 5.5"
@@ -452,32 +702,50 @@ function RowEnd(props: { isNew: boolean; time: string; link: string | null }) {
 }
 
 /**
- * The facts of one email, the same for every email on the page: on a wide
- * screen one row of four parts, each in its own column, so that all rows
- * line up whether they stand alone or inside a group: the sender's name, the
- * address, the file, and the row's end. On a phone it is the name with the
- * day, and the file under it.
+ * The facts of one email and its button, the same for every email on the
+ * page: on a wide screen one row of five parts, each in its own column, so
+ * that all rows line up whether they stand alone or inside a group: the
+ * sender's name, the address, the file, the row's end, and the button. The
+ * button's column has a fixed width, so a row that says "Left out" beside
+ * "Put back" is as wide as one that only says "Leave out".
+ *
+ * On a phone it is two rows: the name with the day, and the file with the
+ * button.
+ *
+ * An email that is left out is greyed, and its button is not.
  */
-function EmailFacts(props: { details: EmailDetails; isNew: boolean; time: string }) {
+function EmailFacts(props: {
+  details: EmailDetails;
+  isNew: boolean;
+  time: string;
+  leftOut: boolean;
+  /** The button at the row's end. */
+  action: ReactNode;
+}) {
   const { details } = props;
+  const look = props.leftOut ? LEFT_OUT_LOOK : "";
   return (
-    <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-0.5 text-sm md:grid-cols-[minmax(0,2fr)_minmax(0,3fr)_minmax(0,3fr)_minmax(0,2.6fr)]">
-      <span className="truncate font-medium" title={details.senderName}>
+    <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-1 text-sm lg:grid-cols-[minmax(0,2fr)_minmax(0,2.8fr)_minmax(0,2.8fr)_minmax(0,2.8fr)_10rem]">
+      <span className={`truncate font-medium ${look}`} title={details.senderName}>
         {details.senderName}
       </span>
       <span
-        className="hidden truncate text-brand-light-navy md:block"
+        className={`hidden truncate text-brand-light-navy lg:block ${look}`}
         title={details.senderAddress ?? undefined}
       >
         {details.senderAddress ?? ""}
       </span>
-      {/* On a phone the file stands on a row of its own, under the name. */}
+      {/* On a phone the file stands on the second row, under the name. */}
       <FileNames
         names={details.fileNames}
-        className="col-span-2 row-start-2 text-brand-light-navy md:col-span-1 md:row-start-auto"
+        className={`col-start-1 row-start-2 text-brand-light-navy lg:col-start-auto lg:row-start-auto ${look}`}
       />
-      <span className="col-start-2 row-start-1 md:col-start-auto md:row-start-auto">
+      <span className={`col-start-2 row-start-1 lg:col-start-auto lg:row-start-auto ${look}`}>
         <RowEnd isNew={props.isNew} time={props.time} link={details.link} />
+      </span>
+      {/* On a phone the button stands on the second row, under the day. */}
+      <span className="col-start-2 row-start-2 lg:col-start-auto lg:row-start-auto">
+        {props.action}
       </span>
     </div>
   );
@@ -489,21 +757,45 @@ function EmailFacts(props: { details: EmailDetails; isNew: boolean; time: string
  * group's text starts, to the right of its arrow, which is also where the
  * emails inside a group start. So the columns of all rows stand under each
  * other.
+ *
+ * Its button acts on this one email and says nothing about later mail: a
+ * subject is remembered only for a line of several that HR leaves out as a
+ * whole. Under a search word a line of several can show as one email, the
+ * one that matches; the click then takes only that one out of its line.
  */
 function SingleEmailRow(props: {
-  subject: string;
-  details: EmailDetails;
-  isNew: boolean;
-  time: string;
+  line: EmailLine;
+  email: { id: string } & EmailDetails;
+  actions: Actions;
 }) {
+  const { line, email, actions } = props;
+  const subject = shownSubject(line.subject);
+  const leftOut = line.leftOutCount > 0;
+  const at = emailRowName(email.id);
+
   return (
     <div className="py-3 pr-6 pl-13">
-      <p className="truncate font-medium" title={props.subject}>
-        {props.subject}
+      <p className={`truncate font-medium ${leftOut ? LEFT_OUT_LOOK : ""}`} title={subject}>
+        {subject}
       </p>
       <div className="mt-1">
-        <EmailFacts details={props.details} isNew={props.isNew} time={props.time} />
+        <EmailFacts
+          details={email}
+          isNew={line.newCount > 0}
+          time={line.newestReceivedAt}
+          leftOut={leftOut}
+          action={
+            <RowAction
+              leftOut={leftOut}
+              what="this email"
+              at={at}
+              actions={actions}
+              onClick={() => actions.onEmail(line.key, email.id, !leftOut)}
+            />
+          }
+        />
       </div>
+      <RowProblem at={at} actions={actions} />
     </div>
   );
 }
@@ -516,28 +808,69 @@ function SingleEmailRow(props: {
  * nothing new: capitals, spaces, "Re:" or "Fwd:" in front, or the sender's
  * own name at the end, which the row already shows. Its exact subject still
  * shows when the mouse rests on the row, and the Gmail link opens the email.
+ *
+ * Its button acts on this one email. `off` is true while the group's next
+ * emails are on their way.
  */
-function InsideEmailRow({ email, groupSubject }: { email: GroupEmail; groupSubject: string }) {
+function InsideEmailRow(props: {
+  email: GroupEmail;
+  line: EmailLine;
+  actions: Actions;
+  off: boolean;
+}) {
+  const { email, line, actions, off } = props;
+  const at = emailRowName(email.id);
+
   return (
-    <div
-      className="py-2 pr-6 pl-4"
-      title={email.subject === groupSubject ? undefined : email.subject}
-    >
-      <EmailFacts details={email} isNew={email.isNew} time={email.receivedAt} />
+    <div className="py-2 pr-6 pl-4" title={email.subject === line.subject ? undefined : email.subject}>
+      <EmailFacts
+        details={email}
+        isNew={email.isNew}
+        time={email.receivedAt}
+        leftOut={email.leftOut}
+        action={
+          <RowAction
+            leftOut={email.leftOut}
+            what="this email"
+            at={at}
+            actions={actions}
+            off={off}
+            onClick={() => actions.onEmail(line.key, email.id, !email.leftOut)}
+          />
+        }
+      />
+      <RowProblem at={at} actions={actions} />
     </div>
   );
 }
 
 /**
  * A line of several emails with the same subject: the subject and the count,
- * and under it, when opened, the emails themselves. The whole line is the
- * button, so it also works with the keyboard.
+ * and under it, when opened, the emails themselves. The subject and the
+ * count are the button that opens it, so it also works with the keyboard;
+ * the "Leave out" button stands beside it, not inside it.
  *
  * An opened group must read as one thing, apart from the single emails that
  * follow it in the list. So its own row is tinted while it is open, and its
  * emails stand in a block that is pushed in, tinted, and has a navy bar down
  * its left side. The bar stands under the arrow, and the emails' text starts
  * where the group's subject starts.
+ *
+ * How the line stands, from its two numbers:
+ *
+ * - none left out: "21 emails", and "Leave out".
+ * - some left out: "21 emails · 1 left out". The line stays as it is, and
+ *   "Leave out" takes out the ones still in.
+ * - all left out: the line is greyed, with "Left out" and "Put back", which
+ *   brings back every one of them.
+ *
+ * When the line's subject is remembered, a second line of text says that
+ * later mail with it is left out too. That can also stand on a line with
+ * some emails in: HR put single ones back, and the subject stays left out
+ * until the line itself is put back.
+ *
+ * With a word in the search box the numbers are those of the emails that
+ * match, and so is what the button acts on.
  *
  * What a row inside shows is said at `InsideEmailRow`.
  */
@@ -546,36 +879,79 @@ function GroupRow(props: {
   /** The line's emails when it is open, or undefined when it is closed. */
   group: Group | undefined;
   panelId: string;
+  actions: Actions;
   onToggle: () => void;
   onShowMore: () => void;
 }) {
-  const { line, group, panelId, onToggle, onShowMore } = props;
+  const { line, group, panelId, actions, onToggle, onShowMore } = props;
   const isOpen = group !== undefined;
+  const allOut = line.leftOutCount >= line.count;
+  const look = allOut ? LEFT_OUT_LOOK : "";
+  const at = lineRowName(line.key);
+  // Emails that are on their way were read before a click made now, and
+  // would arrive showing the old state. So the buttons wait for them.
+  const emailsOnTheirWay = group?.kind === "loading" || (group?.kind === "ok" && group.moreBusy);
+  const count = lineCount(line);
 
   return (
     <>
-      <button
-        type="button"
-        onClick={onToggle}
-        aria-expanded={isOpen}
-        aria-controls={panelId}
-        className={`flex w-full items-center gap-3 px-6 py-3 text-left hover:bg-brand-cream/50 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-brand-navy ${
+      <div
+        className={`flex items-center gap-3 pr-6 hover:bg-brand-cream/50 ${
           isOpen ? "bg-brand-cream/60" : ""
         }`}
       >
-        <svg
-          aria-hidden="true"
-          viewBox="0 0 16 16"
-          className={`size-4 shrink-0 text-brand-light-navy transition-transform ${isOpen ? "rotate-90" : ""}`}
+        <button
+          type="button"
+          onClick={onToggle}
+          aria-expanded={isOpen}
+          aria-controls={panelId}
+          className="flex min-w-0 flex-1 items-center gap-3 py-3 pl-6 text-left focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-brand-navy"
         >
-          <path d="M6 3l5 5-5 5" fill="none" stroke="currentColor" strokeWidth="2" />
-        </svg>
-        <span className="min-w-0 flex-1 truncate font-medium" title={line.subject}>
-          {shownSubject(line.subject)}
-        </span>
-        {line.newCount > 0 ? <NewMark>{`${line.newCount.toLocaleString()} new`}</NewMark> : null}
-        <span className="shrink-0 text-sm text-brand-light-navy">{emailCount(line.count)}</span>
-      </button>
+          <svg
+            aria-hidden="true"
+            viewBox="0 0 16 16"
+            className={`size-4 shrink-0 text-brand-light-navy transition-transform ${isOpen ? "rotate-90" : ""}`}
+          >
+            <path d="M6 3l5 5-5 5" fill="none" stroke="currentColor" strokeWidth="2" />
+          </svg>
+          <span className="min-w-0 flex-1">
+            <span className={`block truncate font-medium ${look}`} title={line.subject}>
+              {shownSubject(line.subject)}
+            </span>
+            {line.subjectLeftOut ? (
+              <span className="block text-xs text-brand-light-navy">
+                Later mail with this subject is left out too
+              </span>
+            ) : null}
+            {/* On a phone the count stands under the subject. */}
+            <span className={`block text-sm text-brand-light-navy sm:hidden ${look}`}>{count}</span>
+          </span>
+          {line.newCount > 0 ? <NewMark>{`${line.newCount.toLocaleString()} new`}</NewMark> : null}
+          <span className={`hidden shrink-0 text-sm text-brand-light-navy sm:inline ${look}`}>
+            {count}
+          </span>
+        </button>
+        <RowAction
+          leftOut={allOut}
+          what={
+            allOut
+              ? `the ${emailCount(line.count)} with this subject`
+              : `the ${emailCount(line.count - line.leftOutCount)} with this subject that ${
+                  line.count - line.leftOutCount === 1 ? "is" : "are"
+                } in`
+          }
+          at={at}
+          actions={actions}
+          off={emailsOnTheirWay}
+          labelFromTablet
+          onClick={() => actions.onLine(line, !allOut)}
+        />
+      </div>
+      {actions.problem?.at === at ? (
+        <div className="px-6 pb-2">
+          <RowProblem at={at} actions={actions} />
+        </div>
+      ) : null}
 
       {isOpen ? (
         <div id={panelId} className="pt-1 pb-3 pl-8">
@@ -591,7 +967,12 @@ function GroupRow(props: {
                 <ul className="divide-y divide-brand-navy/10">
                   {group.emails.map((email) => (
                     <li key={email.id}>
-                      <InsideEmailRow email={email} groupSubject={line.subject} />
+                      <InsideEmailRow
+                        email={email}
+                        line={line}
+                        actions={actions}
+                        off={emailsOnTheirWay}
+                      />
                     </li>
                   ))}
                 </ul>
@@ -605,7 +986,8 @@ function GroupRow(props: {
                     <button
                       type="button"
                       onClick={onShowMore}
-                      disabled={group.moreBusy}
+                      // Not while a click is on its way, for the reason said at `toggleGroup`.
+                      disabled={group.moreBusy || actions.busyAt !== null}
                       className={QUIET_BUTTON_CLASSES}
                     >
                       {group.moreBusy ? "Loading..." : "Show more"}

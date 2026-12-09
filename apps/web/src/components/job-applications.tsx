@@ -110,7 +110,7 @@ function emailCount(total: number): string {
  */
 export function JobApplications() {
   const { job } = useJob();
-  if (stepStates(job.status).applications === "locked") {
+  if (stepStates(job).applications === "locked") {
     return <StepPlaceholder step="applications" />;
   }
   return <MailboxSearch />;
@@ -135,11 +135,16 @@ export function JobApplications() {
  *
  * Below the two columns stands the list of the emails found, folded by
  * subject (`JobEmailList`). It is loaded when the page opens and each time a
- * search ends, never while one runs. Leaving emails out comes with the next
- * task.
+ * search ends, never while one runs. In it HR leaves out what is no
+ * application; every other listed email will be read.
+ *
+ * Nothing is confirmed on this page. The way on is a plain "Next" in the
+ * bar, which says how many emails will be read. It is on once a search has
+ * ended and at least one email is in. The click that starts the reading,
+ * and spends AI money, is made in step 3.
  */
 function MailboxSearch() {
-  const { job } = useJob();
+  const { job, setEmailsIn } = useJob();
   const jobId = job.id;
   const [state, setState] = useState<EmailsState>({ kind: "loading" });
   // A status call failed while a search runs. The asking goes on.
@@ -150,12 +155,25 @@ function MailboxSearch() {
   // What the list of emails is loaded for, or null while there is no list.
   const [listVersion, setListVersion] = useState<string | null>(null);
 
-  /** Puts one answer about the job's emails on the page. */
-  const showEmails = useCallback((answer: JobEmails) => {
-    setState({ kind: "ok", emails: answer });
-    const version = listVersionOf(answer);
-    if (version !== undefined) setListVersion(version);
-  }, []);
+  /**
+   * Puts one answer about the job's emails on the page.
+   *
+   * When no search is moving, the frame around the steps is told how many
+   * emails are in: with the first one the row of steps opens CV reading.
+   * While a search moves it is not told, so the step does not open in the
+   * middle of a first search.
+   */
+  const showEmails = useCallback(
+    (answer: JobEmails) => {
+      setState({ kind: "ok", emails: answer });
+      const version = listVersionOf(answer);
+      if (version !== undefined) {
+        setListVersion(version);
+        setEmailsIn(answer.total - answer.leftOut);
+      }
+    },
+    [setEmailsIn],
+  );
 
   // Whether the page is still shown. An answer that arrives after the page
   // was left changes nothing.
@@ -264,6 +282,18 @@ function MailboxSearch() {
     }
   }
 
+  /**
+   * The job's counts after a "Leave out" or a "Put back" in the list. The
+   * rest of the page's answer stays as it is.
+   */
+  function takeCounts(counts: { total: number; leftOut: number }) {
+    setState((current) =>
+      current.kind === "ok" ? { kind: "ok", emails: { ...current.emails, ...counts } } : current,
+    );
+    // As in `showEmails`: the steps are told when no search is moving.
+    if (!unfinished) setEmailsIn(counts.total - counts.leftOut);
+  }
+
   /** "Check again", after the page stopped asking: one call now, and a new round. */
   function checkAgain() {
     restart();
@@ -290,17 +320,25 @@ function MailboxSearch() {
         {state.kind === "missing" ? (
           <p className="text-sm text-brand-light-navy">This job does not exist.</p>
         ) : null}
-        <StepBar step="applications" />
+        <StepBar step="applications" nextOff />
       </>
     );
   }
 
   const searching = starting || unfinished;
-  const { total } = emails;
+  const { total, leftOut } = emails;
+  // The emails that are in: listed and not left out. Their CVs will be read.
+  const emailsIn = total - leftOut;
 
-  let barNote = "Search your mailbox to find the applications.";
-  if (searching) barNote = "Searching your mailbox.";
-  else if (total > 0) barNote = `${emailCount(total)} listed.`;
+  // The one line of the bar: how many emails will be read, or why "Next" is off.
+  let barNote: string;
+  if (searching) barNote = "Searching your mailbox. You can go on when the search has ended.";
+  else if (total === 0) barNote = "Search your mailbox to find the applications.";
+  else if (emailsIn === 0) barNote = "Every email is left out. Put at least one back to go on.";
+  else if (leftOut === 0) barNote = `${emailCount(total)} will be read.`;
+  else {
+    barNote = `${emailsIn.toLocaleString()} of ${total.toLocaleString()} will be read · ${leftOut.toLocaleString()} left out`;
+  }
 
   return (
     <>
@@ -337,10 +375,18 @@ function MailboxSearch() {
       </section>
 
       {listVersion !== null && total > 0 ? (
-        <JobEmailList jobId={jobId} total={total} version={listVersion} />
+        <JobEmailList
+          jobId={jobId}
+          total={total}
+          leftOut={leftOut}
+          leftOutBySubject={emails.leftOutBySubject}
+          version={listVersion}
+          canChange={job.status === "open"}
+          onCounts={takeCounts}
+        />
       ) : null}
 
-      <StepBar step="applications" note={barNote} />
+      <StepBar step="applications" note={barNote} nextOff={searching || emailsIn === 0} />
     </>
   );
 }

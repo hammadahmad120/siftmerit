@@ -147,6 +147,11 @@ export type Job = JobSummary & {
   description: string;
   /** When HR confirmed the requirements. Null while the job is a draft. */
   requirementsConfirmedAt: string | null;
+  /**
+   * How many of the job's listed emails are in: listed and not left out.
+   * These are the emails whose CVs will be read. Step 3 opens with the first.
+   */
+  emailsIn: number;
 };
 
 /** The two fields of a job that confirming its requirements, or going back, changes. */
@@ -379,6 +384,13 @@ export type JobEmails = {
   run: MailSearchRun | null;
   /** How many emails the job has listed. */
   total: number;
+  /** How many of them are left out. The rest will be read. */
+  leftOut: number;
+  /**
+   * How many emails the newest search saved already left out, because their
+   * subject is one HR left out.
+   */
+  leftOutBySubject: number;
 };
 
 /**
@@ -443,8 +455,12 @@ export type EmailLine = {
   newCount: number;
   /** When the newest of them was received. */
   newestReceivedAt: string;
-  /** For a line of one email: that email's details. Null for a line of several. */
-  email: EmailDetails | null;
+  /** How many of them are left out. Equal to `count`: the whole line is left out. */
+  leftOutCount: number;
+  /** The line's subject is a left-out subject: later mail with it is left out too. */
+  subjectLeftOut: boolean;
+  /** For a line of one email: that email's ID and details. Null for a line of several. */
+  email: ({ id: string } & EmailDetails) | null;
 };
 
 /** One email of an opened line. */
@@ -454,6 +470,8 @@ export type GroupEmail = {
   receivedAt: string;
   /** Added by the job's newest search. */
   isNew: boolean;
+  /** HR left it out, or it was saved left out because of its subject. */
+  leftOut: boolean;
 } & EmailDetails;
 
 /** What narrows or continues a list: a word HR typed, and the place to go on from. */
@@ -498,6 +516,52 @@ export function getGroupEmails(
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ key, ...request }),
+    },
+  );
+}
+
+/**
+ * What a "Leave out" or a "Put back" acts on. One of two:
+ *
+ * - one email, by its ID. It says nothing about later mail.
+ * - a line, by its `key`, with the word in the search box. The click acts on
+ *   the line's emails that match the word, which are the ones the page
+ *   shows. When that leaves none of the line's emails in, later mail with
+ *   the same subject is left out too.
+ */
+export type LeaveOutTarget = { emailId: string } | { key: string; search: string | null };
+
+/** How a "Leave out" or a "Put back" ended. */
+export type LeaveOutAnswer = {
+  /** How many emails changed. 0 when they already were as asked. */
+  changed: number;
+  /** The subject is a left-out subject now: later mail with it is left out too. */
+  subjectLeftOut: boolean;
+  /** The job's emails, and how many of them are left out, after the click. */
+  total: number;
+  leftOut: number;
+};
+
+/**
+ * Leaves emails out of a job's list (`leftOut` true) or puts them back
+ * (false). It is a mark: nothing is deleted, and a left-out email is never
+ * opened or read.
+ *
+ * An `ApiError` with status 409 and the code `job_not_open` means the job is
+ * no longer open; 404 with `email_not_found` that the email is not in the
+ * job's list.
+ */
+export function setEmailsLeftOut(
+  jobId: string,
+  target: LeaveOutTarget,
+  leftOut: boolean,
+): Promise<LeaveOutAnswer> {
+  return apiFetch<LeaveOutAnswer>(
+    `/v1/jobs/${encodeURIComponent(jobId)}/emails/${leftOut ? "leave-out" : "put-back"}`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(target),
     },
   );
 }

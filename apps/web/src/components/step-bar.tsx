@@ -32,6 +32,10 @@ export type StepAction = {
  *   HR is only looking at it) gets "Next" to the step after, if that step is
  *   not locked. `secondary` is a quiet button beside it, for example "Edit
  *   requirements".
+ * - `nextOff`: for a step that has no action of its own and is left with a
+ *   plain "Next", such as Applications. "Next" is then always drawn, and it
+ *   is switched off while the way on is not open; the `note` says why. So HR
+ *   sees where the step leads before it can be clicked.
  *
  * Every step puts this bar at the end of its own content and says what its
  * action is. The bar works out "Back" and "Next" itself from the list of
@@ -42,14 +46,15 @@ export function StepBar(props: {
   note?: ReactNode;
   action?: StepAction;
   secondary?: { label: string; onClick: () => void };
+  nextOff?: boolean;
 }) {
-  const { step, note, action, secondary } = props;
+  const { step, note, action, secondary, nextOff } = props;
   const { job } = useJob();
 
   const index = JOB_STEPS.findIndex((item) => item.key === step);
   const before = index > 0 ? JOB_STEPS[index - 1] : null;
   const after = index < JOB_STEPS.length - 1 ? JOB_STEPS[index + 1] : null;
-  const afterIsOpen = after ? stepStates(job.status)[after.key] !== "locked" : false;
+  const afterIsOpen = after ? stepStates(job)[after.key] !== "locked" : false;
 
   return (
     <div className="fixed inset-x-0 bottom-0 z-10 border-t border-brand-navy/15 bg-white/95 backdrop-blur">
@@ -80,6 +85,11 @@ export function StepBar(props: {
           >
             {action.busy ? action.busyLabel : action.label}
             {action.busy ? null : <span aria-hidden="true"> →</span>}
+          </button>
+        ) : after && (nextOff === true || (nextOff === false && !afterIsOpen)) ? (
+          // A link cannot be switched off, so the "Next" that is off is a button.
+          <button type="button" disabled className={`px-4 py-2 ${BUTTON_CLASSES}`}>
+            Next<span aria-hidden="true"> →</span>
           </button>
         ) : after && afterIsOpen ? (
           <Link href={stepPath(job.id, after.key)} className={`px-4 py-2 ${LINK_BUTTON_CLASSES}`}>

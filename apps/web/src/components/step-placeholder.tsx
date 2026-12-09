@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useJob } from "@/components/job-frame";
 import { StepBar } from "@/components/step-bar";
-import { JOB_STEPS, stepJobIsAt, stepPath, stepStates, type StepKey } from "@/lib/job-steps";
+import { JOB_STEPS, stepJobOpensOn, stepPath, stepStates, type StepKey } from "@/lib/job-steps";
 import { LINK_BUTTON_CLASSES } from "@/lib/styles";
 
 /**
@@ -22,8 +22,9 @@ export function StepPlaceholder({ step }: { step: StepKey }) {
   const details = JOB_STEPS.find((item) => item.key === step);
   if (!details) return null;
 
-  const locked = stepStates(job.status)[step] === "locked";
-  const at = JOB_STEPS.find((item) => item.key === stepJobIsAt(job.status));
+  const locked = stepStates(job)[step] === "locked";
+  // Where HR can go on with the job: the step it opens on.
+  const at = JOB_STEPS.find((item) => item.key === stepJobOpensOn(job));
 
   return (
     <div className="max-w-3xl">

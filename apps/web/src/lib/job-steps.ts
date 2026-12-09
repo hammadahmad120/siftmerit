@@ -2,7 +2,7 @@
 // bar at its bottom and every step's own page read them from here, so a new
 // step is one new line in this file and one new page.
 
-import type { JobStatus } from "@/lib/api";
+import type { Job } from "@/lib/api";
 
 /** The name of a step. It is also the last part of the step's address: `/jobs/<id>/requirements`. */
 export type StepKey = "details" | "requirements" | "applications" | "reading" | "candidates";
@@ -51,7 +51,7 @@ export const JOB_STEPS: JobStep[] = [
     number: 2,
     title: "Applications",
     who: "We find them in your mailbox",
-    what: "We search your mailbox for the emails whose subject holds your subject words, and list them for you to pick.",
+    what: "We search your mailbox for the emails whose subject holds your subject words, and list them. You leave out what is no application.",
     unlocks: "Confirm the requirements to unlock this step.",
   },
   {
@@ -60,7 +60,7 @@ export const JOB_STEPS: JobStep[] = [
     title: "CV reading",
     who: "AI reads every CV",
     what: "The AI reads every CV against your requirements and gives a tick for each one, with the line of the CV that proves it.",
-    unlocks: "Unlocks when the applications are picked.",
+    unlocks: "Unlocks when the mailbox is searched and at least one email is in the list.",
   },
   {
     key: "candidates",
@@ -72,19 +72,37 @@ export const JOB_STEPS: JobStep[] = [
   },
 ];
 
+/** What of a job decides where its steps stand. */
+export type JobProgress = Pick<Job, "status" | "emailsIn">;
+
 /**
- * The step a job is at: the next thing to do. It follows from the job's
- * status alone. A draft still has its requirements to confirm; after that
- * the job is open and the applications come next. The later steps are
- * switched on by the tasks that build them.
+ * The step a job is at: the next thing to do. A draft still has its
+ * requirements to confirm. After that the job is open and the applications
+ * come next: the mailbox search, and leaving out what does not belong. Once
+ * at least one listed email is in, the CVs can be read. Nothing is confirmed
+ * in between: every listed email is in from the start, and the list is
+ * never final, because mail keeps arriving. Step 4 is switched on by the
+ * task that builds it.
  */
-export function stepJobIsAt(status: JobStatus): StepKey {
-  return status === "draft" ? "requirements" : "applications";
+export function stepJobIsAt(job: JobProgress): StepKey {
+  if (job.status === "draft") return "requirements";
+  return job.emailsIn > 0 ? "reading" : "applications";
+}
+
+/**
+ * The step a job opens on, from the job list or from its own address. It is
+ * the step the job is at, with one exception: CV reading is not built yet,
+ * so a job that is ready for it opens on Applications, where there is
+ * something to do. The task that builds CV reading removes the exception.
+ */
+export function stepJobOpensOn(job: JobProgress): StepKey {
+  const at = stepJobIsAt(job);
+  return at === "reading" ? "applications" : at;
 }
 
 /** Where every step stands for a job: the ones before the job's step are done, the ones after it locked. */
-export function stepStates(status: JobStatus): Record<StepKey, StepState> {
-  const at = JOB_STEPS.findIndex((step) => step.key === stepJobIsAt(status));
+export function stepStates(job: JobProgress): Record<StepKey, StepState> {
+  const at = JOB_STEPS.findIndex((step) => step.key === stepJobIsAt(job));
   const states = {} as Record<StepKey, StepState>;
   JOB_STEPS.forEach((step, index) => {
     states[step.key] = index < at ? "done" : index === at ? "current" : "locked";
