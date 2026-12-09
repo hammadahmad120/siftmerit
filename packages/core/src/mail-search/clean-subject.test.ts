@@ -6,7 +6,7 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { cleanSubject, senderName } from "./clean-subject.js";
+import { cleanSubject, senderAddress, senderName } from "./clean-subject.js";
 
 const BILAL = "Bilal Ahmed <bilal@example.com>";
 const FARHAN = "Farhan Sheikh <farhan@example.com>";
@@ -180,6 +180,14 @@ test("the name is read out of a sender", () => {
   assert.equal(senderName("farhan@example.com"), null);
   assert.equal(senderName("<farhan@example.com>"), null);
   assert.equal(senderName("farhan@example.com <farhan@example.com>"), null);
+});
+
+test("the address is read out of a sender", () => {
+  assert.equal(senderAddress("Farhan Sheikh <farhan@example.com>"), "farhan@example.com");
+  assert.equal(senderAddress("farhan@example.com"), "farhan@example.com");
+  assert.equal(senderAddress("<farhan@example.com>"), "farhan@example.com");
+  assert.equal(senderAddress("Farhan Sheikh"), null);
+  assert.equal(senderAddress(""), null);
 });
 
 test("a name in quotes with a comma still matches", () => {

@@ -6,6 +6,7 @@ import {
   mailSearchStart,
   QueueUnavailableError,
   sameMailboxAddress,
+  senderAddress,
   senderName,
   WorkRunAlreadyActiveError,
   type JobEmailGroupRow,
@@ -85,10 +86,20 @@ export type EmailLineView = {
   newCount: number;
   /** When the newest of them was received. */
   newestReceivedAt: string;
-  /** For a line of one email: the sender as the mailbox gave it. Null for a line of several. */
-  sender: string | null;
-  /** For a line of one email: the sender's name, or the address when there is no name. */
-  senderName: string | null;
+  /** For a line of one email: that email's details. Null for a line of several. */
+  email: EmailDetailsView | null;
+};
+
+/** What a row shows of one email, beside its subject and its time. */
+export type EmailDetailsView = {
+  /** The sender's name, or the address when there is no name. */
+  senderName: string;
+  /** The sender's address, or null when the name is all there is, or the address is the name. */
+  senderAddress: string | null;
+  /** The names of the email's PDF and Word files. */
+  fileNames: string[];
+  /** Opens the email in Gmail, in the mailbox the job's list came from. Null when it cannot be made. */
+  link: string | null;
 };
 
 export type EmailLinesView = {
@@ -101,14 +112,10 @@ export type EmailLinesView = {
 export type GroupEmailView = {
   id: string;
   subject: string;
-  /** The sender as the mailbox gave it, such as `Ali Khan <ali@example.com>`. */
-  sender: string;
-  /** The sender's name, or the address when there is no name. */
-  senderName: string;
   receivedAt: string;
   /** Added by the job's newest search. */
   isNew: boolean;
-};
+} & EmailDetailsView;
 
 export type GroupEmailsView = {
   emails: GroupEmailView[];
@@ -220,31 +227,68 @@ function jobNotFound(): NotFoundError {
   return new NotFoundError("This job does not exist.", "job_not_found");
 }
 
-/** What the page shows for a sender: the name, or the address when there is none. */
-function shownSenderName(sender: string): string {
-  return senderName(sender) ?? sender.replace(/[<>]/g, "").trim();
+/**
+ * The address that opens one email in Gmail, or null when it cannot be made.
+ *
+ * `authuser` names the mailbox, so the email opens in the right account also
+ * when HR's browser is signed in to several Google accounts. `#all` looks in
+ * every folder. HR must be signed in to that mailbox in the browser; our own
+ * access to the mailbox plays no part in it.
+ *
+ * Nothing is stored for it: it is put together from the mailbox the job's
+ * list came from and the email's ID.
+ */
+function gmailLink(mailboxAddress: string | null, messageId: string): string | null {
+  // Gmail's IDs are letters and digits. Anything else is not put into an address.
+  if (mailboxAddress === null || !/^[A-Za-z0-9_-]+$/.test(messageId)) return null;
+  return `https://mail.google.com/mail/?authuser=${encodeURIComponent(mailboxAddress)}#all/${messageId}`;
 }
 
-function toLineView(row: JobEmailGroupRow): EmailLineView {
+/** What a row shows of one email, from the sender, the files and the ID as they are saved. */
+function toDetails(
+  mailboxAddress: string | null,
+  email: { sender: string; messageId: string; fileNames: string[] },
+): EmailDetailsView {
+  const name = senderName(email.sender);
+  const address = senderAddress(email.sender);
+  return {
+    // No name: the address stands in its place, and is not shown a second time.
+    senderName: name ?? address ?? email.sender.replace(/[<>]/g, "").trim(),
+    senderAddress: name === null ? null : address,
+    fileNames: email.fileNames,
+    link: gmailLink(mailboxAddress, email.messageId),
+  };
+}
+
+function toLineView(mailboxAddress: string | null, row: JobEmailGroupRow): EmailLineView {
   return {
     key: row.group_key,
     subject: row.shown_subject,
     count: row.email_count,
     newCount: row.new_count,
     newestReceivedAt: row.newest_received_at,
-    sender: row.only_sender,
-    senderName: row.only_sender === null ? null : shownSenderName(row.only_sender),
+    email:
+      row.only_sender === null || row.only_message_id === null
+        ? null
+        : toDetails(mailboxAddress, {
+            sender: row.only_sender,
+            messageId: row.only_message_id,
+            fileNames: row.only_file_names ?? [],
+          }),
   };
 }
 
-function toGroupEmailView(row: JobEmailInGroupRow): GroupEmailView {
+function toGroupEmailView(mailboxAddress: string | null, row: JobEmailInGroupRow): GroupEmailView {
   return {
     id: row.email_id,
     subject: row.email_subject,
-    sender: row.email_sender,
-    senderName: shownSenderName(row.email_sender),
     receivedAt: row.email_received_at,
     isNew: row.is_new,
+    ...toDetails(mailboxAddress, {
+      sender: row.email_sender,
+      messageId: row.email_message_id,
+      fileNames: row.email_file_names,
+    }),
   };
 }
 
@@ -487,7 +531,7 @@ export class JobEmailService {
     const shown = rows.slice(0, JOB_EMAIL_LIST_PAGE);
     const last = shown.at(-1);
     return {
-      lines: shown.map(toLineView),
+      lines: shown.map((row) => toLineView(job.mailbox_address, row)),
       nextCursor:
         rows.length > JOB_EMAIL_LIST_PAGE && last
           ? writeCursor([last.email_count, last.newest_received_at, last.group_key])
@@ -522,7 +566,7 @@ export class JobEmailService {
     const shown = rows.slice(0, JOB_EMAIL_LIST_PAGE);
     const last = shown.at(-1);
     return {
-      emails: shown.map(toGroupEmailView),
+      emails: shown.map((row) => toGroupEmailView(job.mailbox_address, row)),
       nextCursor:
         rows.length > JOB_EMAIL_LIST_PAGE && last
           ? writeCursor([last.email_received_at, last.email_id])

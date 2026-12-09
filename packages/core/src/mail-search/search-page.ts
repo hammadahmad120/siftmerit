@@ -11,6 +11,8 @@
 // handler) keeps the run's row in step and queues the next page.
 
 import {
+  JOB_EMAIL_FILE_NAME_MAX,
+  JOB_EMAIL_FILES_MAX,
   JOB_EMAIL_MESSAGE_ID_MAX,
   JOB_EMAIL_SENDER_MAX,
   JOB_EMAIL_SUBJECT_MAX,
@@ -101,6 +103,27 @@ function tidy(text: string, max: number): string {
   return text.replace(NUL, "").slice(0, max);
 }
 
+/** A file an applicant sends a CV as: a PDF or a Word (.docx) file. */
+const CV_FILE_NAME = /\.(pdf|docx)$/i;
+const CV_FILE_KINDS = new Set([
+  "application/pdf",
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+]);
+
+/**
+ * The names of an email's PDF and Word files, as they are saved. A file
+ * counts by the end of its name or by the kind the mailbox reports, so a CV
+ * named without ".pdf" is still named here. Other files, such as the picture
+ * in a signature, are left out. Only names are taken, never a file.
+ */
+function cvFileNames(email: ListedEmail): string[] {
+  return email.attachments
+    .filter((file) => CV_FILE_NAME.test(file.filename.trim()) || CV_FILE_KINDS.has(file.mime.toLowerCase()))
+    .map((file) => tidy(file.filename, JOB_EMAIL_FILE_NAME_MAX).trim())
+    .filter((name) => name !== "")
+    .slice(0, JOB_EMAIL_FILES_MAX);
+}
+
 /**
  * One email of mailsift's list as a row to save, or null when it cannot be
  * one: it has no usable time, or an ID longer than any mailbox gives. Gmail
@@ -125,6 +148,7 @@ function toNewJobEmail(email: ListedEmail): NewJobEmail | null {
     // Worked out from the values as they are saved, so the row's cleaned
     // subject always belongs to the row's own subject and sender.
     cleanSubject: cleanSubject(subject, sender),
+    fileNames: cvFileNames(email),
   };
 }
 

@@ -71,6 +71,20 @@ export function senderName(sender: string): string | null {
 }
 
 /**
+ * The address in a sender as the mailbox gives it, or null when it holds
+ * none.
+ *
+ *   Farhan Sheikh <farhan@example.com> -> farhan@example.com
+ *   farhan@example.com                 -> farhan@example.com
+ */
+export function senderAddress(sender: string): string | null {
+  const open = sender.lastIndexOf("<");
+  const close = sender.lastIndexOf(">");
+  const address = (open >= 0 && close > open ? sender.slice(open + 1, close) : sender).trim();
+  return address.includes("@") && !/\s/.test(address) ? address : null;
+}
+
+/**
  * The name cut. Many applicants add their own name to the subject:
  * "Application for AI Engineer - Farhan Sheikh". Without this step each of
  * them would be a line of their own.

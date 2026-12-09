@@ -7,6 +7,9 @@ export const JOB_EMAIL_SUBJECT_MAX = 1000;
 export const JOB_EMAIL_SENDER_MAX = 500;
 /** The longest ID of an email a row can hold. Gmail's IDs have 16 characters. */
 export const JOB_EMAIL_MESSAGE_ID_MAX = 200;
+/** The most file names a row keeps, and the longest one. The first is a rule of the table too. */
+export const JOB_EMAIL_FILES_MAX = 5;
+export const JOB_EMAIL_FILE_NAME_MAX = 255;
 
 /** One listed email, as a search hands it over to be saved. */
 export type NewJobEmail = {
@@ -22,6 +25,11 @@ export type NewJobEmail = {
    * cleaned subject are shown as one line.
    */
   cleanSubject: string;
+  /**
+   * The names of the email's PDF and Word files, such as `CV.pdf`. Only the
+   * names: HR reads from them whether an email is an application.
+   */
+  fileNames: string[];
 };
 
 /**
@@ -42,6 +50,10 @@ export type JobEmailGroupRow = {
   newest_received_at: string;
   /** The sender, when the line holds one email. Null for a line of several. */
   only_sender: string | null;
+  /** The mailbox's ID of that one email. Null for a line of several. */
+  only_message_id: string | null;
+  /** The names of that one email's CV files. Null for a line of several. */
+  only_file_names: string[] | null;
 };
 
 /**
@@ -63,6 +75,10 @@ export type JobEmailInGroupRow = {
   email_received_at: string;
   /** Added by the job's newest search. */
   is_new: boolean;
+  /** The mailbox's ID of the email. */
+  email_message_id: string;
+  /** The names of the email's CV files. */
+  email_file_names: string[];
 };
 
 /** The last email of a line a page already shows. */
@@ -107,6 +123,7 @@ export class JobEmailRepository {
           clean_subject: email.cleanSubject,
           sender: email.sender,
           received_at: email.receivedAt,
+          file_names: email.fileNames,
         })),
         "job_id,message_id",
       )

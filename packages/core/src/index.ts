@@ -56,7 +56,12 @@ export {
   searchMailPage,
 } from "./mail-search/search-page.js";
 export type { MailSearchDeps, MailSearchPageResult } from "./mail-search/search-page.js";
-export { cleanSubject, NAME_PART_MAX_WORDS, senderName } from "./mail-search/clean-subject.js";
+export {
+  cleanSubject,
+  NAME_PART_MAX_WORDS,
+  senderAddress,
+  senderName,
+} from "./mail-search/clean-subject.js";
 export { JOB_EMAIL_SUBJECT_MAX, JobEmailRepository } from "./job-emails.repository.js";
 export type {
   JobEmailGroupCursor,

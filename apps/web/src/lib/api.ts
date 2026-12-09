@@ -416,6 +416,92 @@ export function startMailSearch(
   );
 }
 
+/** What a row shows of one email, beside its subject and its time. */
+export type EmailDetails = {
+  /** The sender's name, or the address when there is no name. */
+  senderName: string;
+  /** The sender's address. Null when it already stands in place of the name. */
+  senderAddress: string | null;
+  /** The names of the email's PDF and Word files. */
+  fileNames: string[];
+  /** Opens the email in Gmail. Null when no link can be made. */
+  link: string | null;
+};
+
+/**
+ * One line of a job's email list. Emails with the same subject are one line
+ * with a count; an email whose subject no other email has is a line of one.
+ */
+export type EmailLine = {
+  /** Names the line. Handed back to get the line's emails. */
+  key: string;
+  /** The subject as most of the line's emails spell it. Empty for no subject. */
+  subject: string;
+  /** How many emails the line holds. Under a search: how many of them match. */
+  count: number;
+  /** How many of them were added by the job's newest search. */
+  newCount: number;
+  /** When the newest of them was received. */
+  newestReceivedAt: string;
+  /** For a line of one email: that email's details. Null for a line of several. */
+  email: EmailDetails | null;
+};
+
+/** One email of an opened line. */
+export type GroupEmail = {
+  id: string;
+  subject: string;
+  receivedAt: string;
+  /** Added by the job's newest search. */
+  isNew: boolean;
+} & EmailDetails;
+
+/** What narrows or continues a list: a word HR typed, and the place to go on from. */
+type ListRequest = {
+  /** Only emails whose subject or sender holds this word. Empty or null: all. */
+  search?: string | null;
+  /** The `nextCursor` of the answer before, to get what comes after it. */
+  cursor?: string | null;
+};
+
+/**
+ * The lines of a job's email list, 50 at a time: the biggest line first, the
+ * single emails last, newest first. `nextCursor` is null after the last
+ * lines; otherwise hand it back to get the next 50.
+ *
+ * It only reads, and is still sent as a POST: the search word can be a
+ * person's name, and a web address ends up in logs along the way.
+ */
+export function getJobEmailLines(
+  jobId: string,
+  request: ListRequest = {},
+): Promise<{ lines: EmailLine[]; nextCursor: string | null }> {
+  return apiFetch<{ lines: EmailLine[]; nextCursor: string | null }>(
+    `/v1/jobs/${encodeURIComponent(jobId)}/emails/groups`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(request),
+    },
+  );
+}
+
+/** The emails of one line, newest first, 50 at a time. `key` is the line's `key`. */
+export function getGroupEmails(
+  jobId: string,
+  key: string,
+  request: ListRequest = {},
+): Promise<{ emails: GroupEmail[]; nextCursor: string | null }> {
+  return apiFetch<{ emails: GroupEmail[]; nextCursor: string | null }>(
+    `/v1/jobs/${encodeURIComponent(jobId)}/emails/groups/emails`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ key, ...request }),
+    },
+  );
+}
+
 /**
  * Where a company's mailbox stands. `reconnect_needed`: Google no longer
  * accepts our access (the password changed, or access was removed), and

@@ -9,6 +9,7 @@ import {
   startMailSearch,
   type JobEmails,
 } from "@/lib/api";
+import { JobEmailList } from "@/components/job-email-list";
 import { useJob } from "@/components/job-frame";
 import { plainDate } from "@/components/job-list";
 import { StateLabel } from "@/components/state-label";
@@ -55,6 +56,27 @@ async function loadEmails(jobId: string): Promise<Loaded> {
     if (error instanceof ApiError && error.code === "job_not_found") return { kind: "missing" };
     return { kind: "failed", message: apiFailureMessage(error) };
   }
+}
+
+/**
+ * What the list of emails under the search is loaded for, worked out from
+ * one answer of the API.
+ *
+ * - `undefined`: a search is running and moving. Whatever the list shows
+ *   stays as it is: it is not loaded again every few seconds, so lines do
+ *   not jump while HR reads. A list that is not there yet stays away, so a
+ *   first search shows its list when it has ended, not half of it.
+ * - `null`: the job has no emails. There is no list.
+ * - a text: the job's newest search and how it ended. When it changes, a
+ *   search has ended, and the list is loaded anew.
+ */
+function listVersionOf(emails: JobEmails): string | null | undefined {
+  const { run, total } = emails;
+  const moving =
+    run !== null && (run.status === "waiting" || run.status === "running") && !run.stuck;
+  if (moving) return undefined;
+  if (total === 0) return null;
+  return run ? `${run.id}:${run.status}` : "no-search";
 }
 
 /**
@@ -111,8 +133,10 @@ export function JobApplications() {
  * search; otherwise it answers with the state as it is, and the page shows
  * that. So a tab that is behind never starts a search nobody needs.
  *
- * The subject groups, and picking them, come below these two columns in the
- * next tasks.
+ * Below the two columns stands the list of the emails found, folded by
+ * subject (`JobEmailList`). It is loaded when the page opens and each time a
+ * search ends, never while one runs. Leaving emails out comes with the next
+ * task.
  */
 function MailboxSearch() {
   const { job } = useJob();
@@ -123,6 +147,15 @@ function MailboxSearch() {
   // The click's own call to the API is on its way.
   const [starting, setStarting] = useState(false);
   const [startProblem, setStartProblem] = useState<string | null>(null);
+  // What the list of emails is loaded for, or null while there is no list.
+  const [listVersion, setListVersion] = useState<string | null>(null);
+
+  /** Puts one answer about the job's emails on the page. */
+  const showEmails = useCallback((answer: JobEmails) => {
+    setState({ kind: "ok", emails: answer });
+    const version = listVersionOf(answer);
+    if (version !== undefined) setListVersion(version);
+  }, []);
 
   // Whether the page is still shown. An answer that arrives after the page
   // was left changes nothing.
@@ -142,24 +175,27 @@ function MailboxSearch() {
    * page shows the failure. A later call that fails only shows a small line,
    * and the asking goes on.
    */
-  const show = useCallback((loaded: Loaded, first: boolean): boolean => {
-    if (loaded.kind === "ok") {
-      setState({ kind: "ok", emails: loaded.emails });
-      setCannotReach(false);
+  const show = useCallback(
+    (loaded: Loaded, first: boolean): boolean => {
+      if (loaded.kind === "ok") {
+        showEmails(loaded.emails);
+        setCannotReach(false);
+        return true;
+      }
+      if (loaded.kind === "signed_out") return false;
+      if (loaded.kind === "missing") {
+        setState({ kind: "missing" });
+        return false;
+      }
+      if (first) {
+        setState({ kind: "failed", message: loaded.message });
+        return false;
+      }
+      setCannotReach(true);
       return true;
-    }
-    if (loaded.kind === "signed_out") return false;
-    if (loaded.kind === "missing") {
-      setState({ kind: "missing" });
-      return false;
-    }
-    if (first) {
-      setState({ kind: "failed", message: loaded.message });
-      return false;
-    }
-    setCannotReach(true);
-    return true;
-  }, []);
+    },
+    [showEmails],
+  );
 
   // Asked once when the page appears, also after a reload in the middle of a
   // search: the answer says whether a search is unfinished, and only then
@@ -212,7 +248,7 @@ function MailboxSearch() {
       const answer = await startMailSearch(jobId, emails.run?.id ?? null);
       if (!shownRef.current) return;
       // Started or not, the answer holds the list as it stands now.
-      setState({ kind: "ok", emails: answer.emails });
+      showEmails(answer.emails);
     } catch (error) {
       if (!shownRef.current) return;
       if (error instanceof ApiError && error.status === 401) return;
@@ -299,6 +335,10 @@ function MailboxSearch() {
           </div>
         </div>
       </section>
+
+      {listVersion !== null && total > 0 ? (
+        <JobEmailList jobId={jobId} total={total} version={listVersion} />
+      ) : null}
 
       <StepBar step="applications" note={barNote} />
     </>
