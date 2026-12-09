@@ -1405,17 +1405,20 @@ No AI is used. "Leave out" deletes nothing.
 |---|---|---|
 | "Leave out" on one email | Marks that email | Nothing is remembered |
 | "Leave out" on a line of several | Marks every email of the line that is in | The subject is remembered when no email with it is in any more |
-| "Put back" on one email | Brings that email back | The subject is forgotten when no email with it is left out any more |
-| "Put back" on a line | Brings back every left-out email of the line, also one HR had left out singly | The same |
+| "Put back" on one email | Brings that email back | The subject is forgotten: one email with it is in again |
+| "Put back" on a line | Brings back every left-out email of the line, also one HR had left out singly | The same, when the click brought at least one in |
+
+**A subject is remembered only while every email with it is left out.** On the page that is a grey line with "Later mail with this subject is left out too". A line that is not grey never leaves out later mail. The first form of the rule, of the same day, forgot a subject only when none of its emails was left out any more: after "leave out the line of 21, put one back" the line looked normal while later mail was still left out, and a real applicant with that subject would have been missed. The user had it changed after the wrap-up of task 24.
 
 - **With a word in the search box** a click on a line acts on the emails that match the word. Those are the ones the line shows and counts.
 - **"Remember" and "forget" look at all emails of the subject,** not only at the ones that match. Typing "invoice" and leaving out the line of three invoices blocks next week's invoice. Taking two emails out of a line of 21 blocks nothing.
-- **A line of one email is "one email".** The page sends its ID, never its key, so leaving out a single email remembers nothing.
+- **A line of one email is "one email".** The page sends its ID, never its key, so leaving out a single email remembers nothing. On a job's first day the only email with the subject "Application for AI Engineer" can be a test; remembering it would leave out every real application that follows.
+- **Emails left out one by one are not remembered either,** also when in the end the whole line is grey. Only the line's own "Leave out" remembers.
 - **A click that changes nothing is fine.** The answer says `changed: 0`.
 
 ### The three database functions
 
-They are in the SQL file `20261209150000_job_email_leave_out.sql`. Each is a function because its steps must happen together or not at all, and our code sends the database one statement per request (section 8). Each starts the same way: it locks the job's row. So a click and a search page that is saving wait for each other, and the second one sees what the first one did.
+They were made by the SQL file `20261209150000_job_email_leave_out.sql`; the two click functions stand as they are now in `20261209160000_job_email_left_out_whole_line.sql`, which changed their "forget" step. Each is a function because its steps must happen together or not at all, and our code sends the database one statement per request (section 8). Each starts the same way: it locks the job's row. So a click and a search page that is saving wait for each other, and the second one sees what the first one did.
 
 **`add_job_emails(p_tenant_id, p_job_id, p_emails)`** saves a page of a search.
 
@@ -1431,14 +1434,14 @@ Without the lock, an email could be saved as "in" in the same moment HR leaves o
 1. Lock the job's row. No such job: answer `job_not_found`.
 2. Read the email's cleaned subject. No such email in this job: answer `email_not_found`.
 3. Leave out: set the mark, only when the email is in. Put back: empty the mark, only when it is left out.
-4. After a put back: when no email with that subject is left out any more, delete the subject's row.
+4. After a put back: delete the subject's row, if there is one. The email is in now, so the line is not left out as a whole.
 5. Answer.
 
 **`set_job_email_group_left_out(p_tenant_id, p_job_id, p_user_id, p_group_key, p_pattern, p_left_out)`** is the click on a line. `p_group_key` is the line's cleaned subject, `p_pattern` the search pattern or null.
 
 1. Lock the job's row.
 2. Leave out: mark every email with that subject that is in and matches the pattern. Then, when the subject has emails and none of them is in, add the subject's row.
-3. Put back: empty the mark of every email with that subject that is left out and matches the pattern. Then, when none of them is left out, delete the subject's row.
+3. Put back: empty the mark of every email with that subject that is left out and matches the pattern. Then, when one email with that subject is in, delete the subject's row. A put back that matched no email leaves the row.
 4. Answer.
 
 Both click functions answer with the same small object: `result`, `changed` (how many emails changed), `subject_left_out` (whether the subject is remembered now), and `total` and `left_out` for the whole job.
@@ -1447,7 +1450,7 @@ Both click functions answer with the same small object: `result`, `changed` (how
 
 | Piece | Where | Its job |
 |---|---|---|
-| The table, the two columns, the three functions | SQL file `20261209150000_job_email_leave_out.sql` | Above |
+| The table, the two columns, the three functions | SQL files `20261209150000_job_email_leave_out.sql` and `20261209160000_job_email_left_out_whole_line.sql` | Above |
 | `setEmailLeftOut`, `setGroupLeftOut`, `counts`, `countLeftOutBySubjectSince`, `emailSearchPattern` | `packages/core/src/job-emails.repository.ts` | Call the two click functions; count with plain reads; make the pattern |
 | `setLeftOut`, `leaveOutRequestSchema` | `services/api/src/services/job-email.service.ts` | Check the job, pick the function, map the answer |
 | `JobService.get` | `services/api/src/services/job.service.ts` | A job's answer holds `emailsIn` |
@@ -1498,13 +1501,13 @@ The frame around the steps knows the number as `job.emailsIn`. It gets it with t
 
 ### Traps
 
-- **A line with some emails back in can still have its subject remembered.** HR left out the whole line and put one email back. The line says "Leave out", and the remembering ends only when every one of its left-out emails is back in. It is an open point in `docs/decisions.md`.
+- **Until the SQL file `20261209160000_job_email_left_out_whole_line.sql` is applied, the old "forget" rule runs:** a line with some emails back in keeps its subject remembered until every one of its left-out emails is back in.
 - **"Put back" on a line also brings back an email HR had left out singly,** such as the same CV sent twice. That was the user's choice, for a simple rule.
 - **A reload in the middle of a job's first search shows CV reading as open** for some seconds: the job's answer does not know that a search is running. "Next" on the Applications page stays off.
 - **The sentence about the newest search is counted when the page is loaded.** It stays after HR put those emails back, until the next load.
 - **The page changes a row's look itself.** If another tab changed the same line in between, a line's "1 left out" can be off by one until the list is loaded again. The job's counts in the bar are always the API's.
 - **The functions pass the row rules of `job_left_out_subjects` only because the server role goes past row rules.** In a test database the role that runs them needs the same (`bypassrls`).
-- **`npm test` does not cover the functions.** They were checked with 61 checks on an in-memory Postgres (PGlite) in a scratch folder, which is not the version Supabase runs. A test in the repo is an open point.
+- **`npm test` does not cover the functions.** They were checked with 61 checks, and the changed rule with 41 more, on an in-memory Postgres (PGlite) in a scratch folder, which is not the version Supabase runs. A test in the repo is an open point.
 - **`countForJob` in the repository and `insertNew` in `forTenant` have no caller any more.** They were left in place.
 - **When the cleaning rule changes,** the remembered subjects must be cleaned again together with the rows (section 15).
 - **What "Leave out" does on an email that was already read** is not decided. Nothing is read yet.

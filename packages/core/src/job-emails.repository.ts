@@ -262,9 +262,9 @@ export class JobEmailRepository {
    * Leaves one email out, or puts it back. `emailId` is the row's ID.
    *
    * One email says nothing about later mail: no subject is remembered.
-   * Putting back the last left-out email of a left-out line ends that line's
-   * "left out" for later mail too. `userId` is the user who clicked, from
-   * the sign-in check.
+   * Putting back an email of a left-out line ends that line's "left out"
+   * for later mail: the line is no longer left out as a whole. `userId` is
+   * the user who clicked, from the sign-in check.
    */
   async setEmailLeftOut(
     tenantId: string,
@@ -291,8 +291,9 @@ export class JobEmailRepository {
    * null, on the whole line.
    *
    * The subject is remembered for later mail when a "Leave out" leaves none
-   * of the line's emails in, and forgotten when a "Put back" leaves none of
-   * them left out. The database function holds that rule.
+   * of the line's emails in, and forgotten as soon as a "Put back" brings
+   * one of them in again. So it is remembered only while the whole line is
+   * left out. The database function holds that rule.
    */
   async setGroupLeftOut(
     tenantId: string,

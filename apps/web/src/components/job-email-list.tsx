@@ -865,9 +865,10 @@ function InsideEmailRow(props: {
  *   brings back every one of them.
  *
  * When the line's subject is remembered, a second line of text says that
- * later mail with it is left out too. That can also stand on a line with
- * some emails in: HR put single ones back, and the subject stays left out
- * until the line itself is put back.
+ * later mail with it is left out too. A subject is remembered only while
+ * every email with it is left out, so that text stands on a grey line and
+ * never on another: it goes as soon as one of the line's emails is put
+ * back. A line whose emails HR left out one by one is grey without it.
  *
  * With a word in the search box the numbers are those of the emails that
  * match, and so is what the button acts on.
