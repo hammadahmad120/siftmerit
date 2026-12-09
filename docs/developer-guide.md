@@ -98,7 +98,7 @@ Core is a workspace package: a folder in the repo that the API and the worker im
 - `forTenant(db, tenantId)` (`src/tenant-db.ts`): the one door to a company's rows. It adds the company filter by itself, and hands the company to a database function. See section 8.
 - `JobRepository` (`src/jobs.repository.ts`): the only code that touches the `jobs` table. See section 10.
 - `JobRequirementRepository` (`src/job-requirements.repository.ts`): the only code that touches the `job_requirements` table. See section 13.
-- `JobEmailRepository` (`src/job-emails.repository.ts`): the only code that touches the `job_emails` table. It adds and counts, and never changes or deletes. See section 14.
+- `JobEmailRepository` (`src/job-emails.repository.ts`): the only code that touches the `job_emails` table. It adds, counts and reads the list, and changes one thing only: the mark "left out", through two database functions. It never deletes. See sections 14 to 16.
 - The mail search (`src/mail-search/search-page.ts`): `searchMailPage`, which asks the mailbox for one page of a job's emails and saves them; `mailSearchStart`, the first day a search asks for; and the limits of a search as named numbers. See section 14.
 - `draftRequirements` and `checkDraft` (`src/requirements/draft.ts`): the instructions, the check by code and the function that drafts one job's requirements. See section 13.
 - `WorkRunRepository` (`src/work-runs.repository.ts`): the only code that touches the `work_runs` table. See section 9.
@@ -214,7 +214,7 @@ A Next.js 16 app with React 19 and Tailwind 4, using the App Router and a `src` 
 - `src/components/job-list.tsx`, `job-form.tsx`, `subject-words-field.tsx`, `back-to-jobs.tsx`: the browser parts of the list and the form.
 - `src/components/job-frame.tsx`, `job-path.tsx`, `step-bar.tsx`, `job-landing.tsx`, `job-details.tsx`, `step-placeholder.tsx` and `src/lib/job-steps.ts`: a job's frame, the row of steps, the bar at the bottom, and the steps that need little (section 10).
 - `src/components/job-requirements.tsx`, `requirement-list.tsx`, `requirement-card.tsx`, `requirement-add.tsx`, `confirm-dialog.tsx` and `src/lib/use-ask-while.ts`: the requirements step (section 13).
-- `src/components/job-applications.tsx`: the applications step, which today is the mailbox search of a job (section 14).
+- `src/components/job-applications.tsx`: the applications step: the mailbox search of a job (section 14), with the list of the emails found below it, `job-email-list.tsx` (sections 15 and 16).
 - `src/components/state-label.tsx`: the small coloured label with a dot that says how something stands ("Connected", "Searched"). The mailbox section and the applications step use it.
 - `src/app/(dashboard)/settings/page.tsx` and `settings/mailbox/callback/page.tsx`: the Settings page and the page Google sends the browser back to (section 7).
 - `src/components/mailbox-settings.tsx`, `mailbox-return.tsx` and `src/lib/mailbox-connect.ts`: the mailbox section of Settings, the work of the return page, and the check value kept in local storage (section 7).
@@ -507,7 +507,7 @@ const company = forTenant(db, tenantId);
 company.select("jobs", "id, title").eq("id", jobId).maybeSingle();  // filter added inside
 company.count("job_emails").eq("job_id", jobId);                     // filter added inside
 company.insert("jobs", { title, description });                      // company set inside
-company.insertNew("job_emails", rows, "job_id,message_id");          // company set inside
+company.insertNew("job_emails", rows, "job_id,message_id");          // company set inside (no caller since task 24)
 company.update("jobs", { status: "open" }).eq("id", jobId);          // filter added inside
 company.delete("jobs").eq("id", jobId);                              // filter added inside
 ```
@@ -523,7 +523,9 @@ company.delete("jobs").eq("id", jobId);                              // filter a
 
 ### Database functions
 
-Our code normally sends the database one statement at a time. A database function runs several statements inside the database as one unit, a transaction: all of them happen or none does. It is used where two steps must never be seen half done, and most of all for "check, then write": check that the job is still a draft, then change its list. Done as two requests from our code, something else could happen between them. There are six, all for a job's requirements (section 13).
+Our code normally sends the database one statement at a time. A database function runs several statements inside the database as one unit, a transaction: all of them happen or none does. It is used where two steps must never be seen half done, and most of all for "check, then write": check that the job is still a draft, then change its list. Done as two requests from our code, something else could happen between them. There are twelve: six for a job's requirements (section 13), three that only read, for the list of a job's emails (section 15), and three that write a job's emails (section 16).
+
+- **The rule, since task 24:** a function is written only where several steps must happen as one. What only reads, or needs one statement, is code in a repository. Two functions of task 24 were moved back into code for that reason before their SQL file was applied: the counts for the page and the search pattern. The three read-only list functions are older than the rule and stay: they fold and page inside the database.
 
 - A function goes past the filter that `forTenant`'s other doors add. So every function takes the company's ID as `p_tenant_id` and uses it in every statement it runs. That is a rule for writing one, and it is checked by reading the SQL.
 - A repository calls it only through `forTenant(db, tenantId).call(name, args)`, never through the Supabase library's `rpc` directly.
@@ -822,20 +824,20 @@ A slow call can save the job and still lose its answer. HR sees an error, clicks
 A job is worked on in steps: Job, Requirements, Applications, CV reading, Candidates. Each step has its own page and its own address, and one frame stays around them.
 
 ```
-/jobs/<id>               sends HR on to the step the job is at
+/jobs/<id>               sends HR on to the step the job opens on
 /jobs/<id>/details       the "Job" step: the description and the subject words
 /jobs/<id>/requirements  step 1 (section 13)
-/jobs/<id>/applications  step 2: the mailbox search is built (section 14), the subject groups are not
+/jobs/<id>/applications  step 2: the mailbox search, the list and leaving emails out (sections 14 to 16)
 /jobs/<id>/reading       step 3, not built yet
 /jobs/<id>/candidates    step 4, not built yet
 ```
 
-- **The steps are written once,** in `src/lib/job-steps.ts`: name, address, who does the work, what the step is for, and which step a job is at. Today that follows from the job's status alone: a draft is at Requirements, an open job at Applications. A task that builds a step adds its page and, if needed, its rule there.
-- **The frame** (`[jobId]/layout.tsx` and `job-frame.tsx`) loads the job once and shares it with every step through `useJob()`. Moving between steps does not load the job again. It shows the title, the status and the row of steps.
+- **The steps are written once,** in `src/lib/job-steps.ts`: name, address, who does the work, what the step is for, and which step a job is at. That follows from two things the frame knows of a job, its status and how many of its listed emails are in (`emailsIn`): a draft is at Requirements, an open job at Applications, and an open job with at least one email that is in at CV reading. `stepJobIsAt` says that, and `stepJobOpensOn` says where a job opens: on the same step, except that a job at CV reading still opens on Applications, because CV reading is not built. The task that builds it removes that exception. A task that builds a step adds its page and, if needed, its rule there.
+- **The frame** (`[jobId]/layout.tsx` and `job-frame.tsx`) loads the job once and shares it with every step through `useJob()`. Moving between steps does not load the job again. It shows the title, the status and the row of steps. A step tells the frame what it changed: `setJobState` after the requirements were confirmed or opened again, `setEmailsIn` after a mail search ended or an email was left out.
 - **Each step loads its own data when it is opened.** A step that is not on the screen calls nothing.
 - **The row of steps** (`job-path.tsx`) shows what is done (a tick), which step the job is at (a purple number) and what is locked. Done steps and the job's own step are links. The step on the screen has a soft ring around its marker and a dark, heavy name.
-- **The bar at the bottom** (`step-bar.tsx`) is fixed to the bottom of the window. Left: "Back". Middle: one line, a count or the reason the button is off. Right: the step's own action, named for what it does ("Confirm requirements"), or "Next" on a step that is already done. Every step puts the bar at the end of its content and hands it its action; the bar works out "Back" and "Next" itself.
-- **Four rules.** The button says what it does, because finishing a step changes the job. "Back" only looks and never undoes. Opening a job lands on the step it is at. The step is part of the address, so a reload stays on it and the browser's back button works.
+- **The bar at the bottom** (`step-bar.tsx`) is fixed to the bottom of the window. Left: "Back". Middle: one line, a count or the reason the button is off. Right: the step's own action, named for what it does ("Confirm requirements"), or "Next" on a step that is already done. A step that has no action of its own and is left with a plain "Next", which is Applications, hands the bar `nextOff`: "Next" is then always drawn, and switched off while the way on is not open, with the reason in the middle. Every step puts the bar at the end of its content and hands it its action; the bar works out "Back" and "Next" itself.
+- **Four rules.** The button says what it does, because finishing a step changes the job. "Back" only looks and never undoes. Opening a job lands on the step it is at (with the one exception above). The step is part of the address, so a reload stays on it and the browser's back button works.
 - **A step with no screen yet** shows `step-placeholder.tsx`: what the step will do, and either what unlocks it or that it is not built. A step that is built shows the same placeholder while it is locked: the Applications page of a job whose requirements are not confirmed.
 
 ### Traps
@@ -1147,13 +1149,13 @@ It runs `draftRequirements` directly, without the queue, saves the list and prin
 
 ## 14. A job's emails: the mail search
 
-The first half of step 2 of a job, "Applications". For an open job the worker searches the company's mailbox and saves one row per email in `job_emails`. The page shows how the search stands and the total, and below that the emails found, folded by subject: that list is section 15. Leaving emails out is the next task (24), on the same page.
+The first half of step 2 of a job, "Applications". For an open job the worker searches the company's mailbox and saves one row per email in `job_emails`. The page shows how the search stands and the total, and below that the emails found, folded by subject: that list is section 15. In it HR leaves out what is no application: section 16.
 
 No AI is used. Mail is found by code.
 
 ### The table
 
-`job_emails` is the one list of emails of a job. Every later step works on its rows: the groups are counted from them, HR's pick will be a mark on them, and the worker will fetch an email by the ID kept here.
+`job_emails` is the one list of emails of a job. Every later step works on its rows: the lines of the list are counted from them, HR's "left out" is a mark on them, and the worker will fetch an email by the ID kept here.
 
 | Column | Holds |
 |---|---|
@@ -1165,11 +1167,13 @@ No AI is used. Mail is found by code.
 | `clean_subject` | The subject after cleaning, worked out by our code when the row is saved. Emails of a job with the same cleaned subject are shown as one line (section 15) |
 | `file_names` | The names of the email's PDF and Word files, at most 5, each cut at 255 characters |
 | `listed_at` | When our search saved the row |
+| `left_out_at`, `left_out_by` | The mark "left out": when, and which user clicked. Both empty: the email is in (section 16) |
 
 - **Never kept:** the email's text, Gmail's short preview and the files. Of the files only the names of the PDF and Word ones are kept, since task 23: a file's name tells HR best whether an email is an application. A picture in a signature is not named.
 - **The same email once per job.** That is a rule of the table (`job_emails_once_per_job`), and the insert skips a row that is already there.
-- **A search only adds.** Nothing changes or deletes a row, and the database gives the server no right to: `service_role` may read and add, nothing else. A later task that marks a row gets the right to change.
-- Rows of groups HR will not pick stay too. Otherwise the next search would add the same emails again as new.
+- **A search only adds.** It changes and deletes no row. Since task 24 it saves a page through the database function `add_job_emails`, which saves an email already left out when its cleaned subject is one HR left out (section 16).
+- **The server may read and add rows, and change two columns only:** the mark's time and user. It cannot change a subject or delete a row; the database gives it no right to.
+- Rows HR left out stay too. Otherwise the next search would add the same emails again as new.
 - Deleting a job removes its rows.
 
 Two columns on other tables belong to the search: `jobs.mailbox_address` (the mailbox a job's list came from, empty until the first rows are saved) and `work_runs.note` (`list_capped` when a search stopped at its limit).
@@ -1178,7 +1182,7 @@ Two columns on other tables belong to the search: `jobs.mailbox_address` (the ma
 
 | Piece | Where | Its job |
 |---|---|---|
-| `JobEmailRepository` | `packages/core/src/job-emails.repository.ts` | `addNew` adds a page of emails and answers how many were new; `countForJob`; the two reads of the list (section 15) |
+| `JobEmailRepository` | `packages/core/src/job-emails.repository.ts` | `addNew` adds a page of emails through `add_job_emails` and answers how many were new; `counts` (all, and left out); the two reads of the list (section 15); the two clicks (section 16) |
 | `searchMailPage`, `mailSearchStart` and the limits | `packages/core/src/mail-search/search-page.ts` | One page: build the search, ask the mailbox, tidy and save the rows |
 | `MailSearchQueue`, `createMailSearchWorker` | `packages/core/src/queue.ts` | The queue `mail-search` |
 | `runMailSearchWorkItem` | `services/worker/src/handlers/mail-search.handler.ts` | The work item of one page: keeps the run in step, queues the next page or finishes |
@@ -1202,7 +1206,7 @@ The limits are named numbers in `search-page.ts`: `MAIL_SEARCH_PAGE_SIZE` (100),
 
 | Address | What it does | Answers |
 |---|---|---|
-| `GET /v1/jobs/:jobId/emails` | Everything the page shows: the mailbox's saved state and address, the mailbox the job's list came from and whether another one is connected now, whether mail older than a year is left out, the newest search with `stuck` worked out, and the total | 200, or 404 for a job that is not the company's |
+| `GET /v1/jobs/:jobId/emails` | Everything the page shows: the mailbox's saved state and address, the mailbox the job's list came from and whether another one is connected now, whether mail older than a year is left out, the newest search with `stuck` worked out, the total, how many are left out, and how many the newest search left out by their subject | 200, or 404 for a job that is not the company's |
 | `POST /v1/jobs/:jobId/emails/search` | Starts a search. The body holds `seenRunId`: the search the page was showing, or null | 202 with `started: true`; 200 with `started: false` and the state as it is; 409 `job_not_open`, `mailbox_not_connected`, `mailbox_access_ended` or `mailbox_differs`; 503 when the queue is away |
 
 ### The path of one click
@@ -1275,7 +1279,7 @@ Two columns, like the mailbox section of Settings. Left, always the same: the ma
 - The mailbox state here is the saved one. The live test is on the Settings screen.
 - A job whose requirements are not confirmed has this step locked and shows the placeholder.
 - Below the two columns stands the list of the emails found (section 15).
-- The bar at the bottom carries one line. The step's own button comes with the task that lets HR leave emails out and go on.
+- The bar at the bottom carries one line and "Next" (section 16).
 
 ### Traps
 
@@ -1291,7 +1295,7 @@ Two columns, like the mailbox section of Settings. Left, always the same: the ma
 
 ## 15. A job's emails: the list
 
-The second thing HR sees in step 2, below the mailbox search: the emails found, in one card. Emails with the same subject fold into one line with a count; an email whose subject no other email has is a line of its own. HR can look and change nothing; leaving emails out is task 24.
+The second thing HR sees in step 2, below the mailbox search: the emails found, in one card. Emails with the same subject fold into one line with a count; an email whose subject no other email has is a line of its own. Every row ends with a "Leave out" or "Put back" button: section 16.
 
 The list exists so that HR can spot what is no application before the product opens anything. That is why the odd emails must stand out, and why a file's name is shown.
 
@@ -1305,7 +1309,7 @@ Two emails are one line when their cleaned subjects are the same. One function h
 | Capitals do not count, several spaces count as one | "APPLICATION  for AI Engineer" gives "application for ai engineer" |
 | The name cut: the part after the last "-" or ":" is cut when it has four words or fewer and one of them is a whole word of the sender's name | "Senior AI Engineer - Muhammad Hammad Ahmad" from "Hammad Shahid" gives "senior ai engineer" |
 
-- **It looks at one email alone.** So an email's line never changes when new mail arrives, and a left-out line (task 24) can be remembered by its cleaned subject.
+- **It looks at one email alone.** So an email's line never changes when new mail arrives, and a left-out line is remembered by its cleaned subject (section 16).
 - **Whole words only.** With letters, "Ali" would match inside "Specialist". In the test set the invoice comes from "Hireline Jobs Billing" and ends in "job advert": "job" must not match "Jobs".
 - **The sender's name is the name the mailbox shows,** not the address. A sender with no name cuts nothing. A single letter is an initial, not a word.
 - **The long dashes "–" and "—" count as "-".** A dash needs no space beside it.
@@ -1318,7 +1322,7 @@ What the name cut does not do: a CV sent by an agency, from a friend's address o
 | Piece | Where | Its job |
 |---|---|---|
 | `cleanSubject`, `senderName`, `senderAddress` | `packages/core/src/mail-search/clean-subject.ts` | The cleaning rule, and reading a sender apart |
-| Three database functions | SQL files `20261209130000` and `20261209140000` | Count the lines, give the emails of one line, and say from when on an email is new |
+| Three database functions | SQL files `20261209130000`, `20261209140000` and, as they are now, `20261209150000` | Count the lines, give the emails of one line, and say from when on an email is new |
 | `listGroups`, `listInGroup` | `packages/core/src/job-emails.repository.ts` | Call the two list functions |
 | `listLines`, `listGroupEmails` | `services/api/src/services/job-email.service.ts` | The page of 50, the cursor, and what a row shows |
 | `JobEmailList` | `apps/web/src/components/job-email-list.tsx` | The card |
@@ -1327,8 +1331,8 @@ What the name cut does not do: a CV sent by an agency, from a friend's address o
 
 Each row holds its own cleaned subject. The lines are counted from the rows on every call, by the database, so a line is never out of date. Grouping in the API's code would mean reading every email of the job on each look.
 
-- **`list_job_email_groups`** gives the lines: the cleaned subject as the line's key, the subject as most of its emails spell it, the count, and for a line of one email that email's sender, ID and file names.
-- **`list_job_emails_in_group`** gives the emails of one line, newest first.
+- **`list_job_email_groups`** gives the lines: the cleaned subject as the line's key, the subject as most of its emails spell it, the count, and for a line of one email that email's sender, IDs and file names. Since task 24 also how many of the line's emails are left out, and whether its subject is a left-out one.
+- **`list_job_emails_in_group`** gives the emails of one line, newest first, each with its mark.
 - **`job_emails_new_since`** is called by the other two. An email is "new" when it was listed since the job's newest mail search began, and only when the job also has emails listed before that. So after a first search nothing is marked.
 
 All three only read, take the company's ID, and may be run by the server alone. They are the first database functions that write nothing.
@@ -1338,6 +1342,10 @@ All three only read, take the company's ID, and may be run by the server alone. 
 **The cursor.** The next lines are asked for with the last line shown (its count, its newest time and its key), not with a position. With "lines 51 to 100", a line that leaves the list between two calls moves every line below it up by one, and one would be skipped. The API packs the three values into one base64 text, `nextCursor`, which the page hands back unread. The emails of a line have their own cursor: the time and the row's ID.
 
 **The search word** filters the emails first, and they are folded then. So under a search a line's count is the number of its emails that match, and one applicant inside a big line shows as a line of one.
+
+**The pattern.** The word HR typed is made into a search pattern in one place, `emailSearchPattern` in the repository (`%`, `_` and `\` in the word lose their special meaning, and the word is wrapped in `%`). The two list functions and the "Leave out" on a line all take that ready pattern, so the list and the click always match the same emails.
+
+**A line's place and count never change with the mark.** The count is all its emails, in or out, so nothing moves on the page after a click.
 
 ### The addresses
 
@@ -1350,10 +1358,10 @@ Both only read and are still `POST`. The search word and a line's key can hold a
 
 ### What a row shows
 
-Every email shows the same row of facts, drawn by one piece, `EmailFacts`: the sender's name, the address, the file's name with a paperclip, the date and time, and a "Gmail" link. On a wide screen they stand in four fixed columns, so all rows line up. A single email has its subject above that row. An email inside a group has no subject: it is the group's own.
+Every email shows the same row of facts, drawn by one piece, `EmailFacts`: the sender's name, the address, the file's name with a paperclip, the date and time, and a "Gmail" link. After them comes the row's button (section 16). On a wide screen, from 1024 pixels, they stand in five columns, the last of a fixed width, so all rows line up. A single email has its subject above that row. An email inside a group has no subject: it is the group's own.
 
 - **No headings.** Each part says by its form what it is: the "@", the paperclip and the file's ending, the word "Gmail" with the sign for "opens elsewhere".
-- **On a phone** a row is the name with the day, and the file under it.
+- **On a phone or a small tablet** a row is the name with the day, and under it the file with the button.
 - **An opened group** is a block: its own row is tinted, and its emails are pushed in, with a navy bar down their left side.
 - **The Gmail link is stored nowhere.** The API puts it together from the mailbox the job's list came from and the email's ID: `https://mail.google.com/mail/?authuser=<mailbox>#all/<ID>`. HR must be signed in to that mailbox in the browser.
 
@@ -1369,7 +1377,134 @@ The page keeps a "version" of the list: the job's newest search and how it ended
 - **A cursor's time must go back as the text the database gave.** A JavaScript date keeps thousandths of a second and the database millionths; a time turned into a date would point just beside the last line.
 - **Every call counts all lines of the job again.** That is fine while a search lists at most 1,000 emails. It was not measured: the database held 23 rows.
 - **The functions were tried on an in-memory Postgres** (PGlite, kept outside the repo), which is not the version Supabase runs.
-- **"New" is not "HR has not seen it".** A second search that adds nothing takes the mark off the emails of the search before. It is an open point for task 24.
-- **The server still cannot change or delete a row of `job_emails`.** Task 24 gives the right to change one.
+- **"New" is not "HR has not seen it".** A second search that adds nothing takes the mark off the emails of the search before. It is an open point for task 45.
 - **In the test mailbox every sender has the same address,** because all test emails came from one account.
 
+
+## 16. A job's emails: leaving out
+
+The third thing in step 2. Every listed email is in from the start: its CV will be read. HR leaves out what is no application, one email or a whole line, and can put it back. Nothing is confirmed here; the way on is a plain "Next".
+
+No AI is used. "Leave out" deletes nothing.
+
+### Where the choice is kept
+
+| Place | Holds | Who reads it |
+|---|---|---|
+| `job_emails.left_out_at`, `left_out_by` | The mark on one email: when it was left out, and which user clicked. Both empty: the email is in | Everything: the list, the counts, and every later step |
+| `job_left_out_subjects` | One row per job and cleaned subject, for a line HR left out as a whole | Only `add_job_emails`, at the moment a search saves a new email |
+
+- **The mark is the one truth.** Whether an email is in or out is never worked out from the second table. A step that fetches CVs asks one question: the emails of this job with an empty `left_out_at`.
+- **A left-out email is never opened.** The product does not fetch it, read its file or send anything of it to the AI.
+- **An email with a time and no user** was saved already left out by a search, because of its subject. Nobody clicked. That is how the page counts them for its sentence.
+- **The user is kept** because "who removed this applicant's email" is a question a company will ask.
+
+### The rules
+
+| Click | What it does | Later mail |
+|---|---|---|
+| "Leave out" on one email | Marks that email | Nothing is remembered |
+| "Leave out" on a line of several | Marks every email of the line that is in | The subject is remembered when no email with it is in any more |
+| "Put back" on one email | Brings that email back | The subject is forgotten when no email with it is left out any more |
+| "Put back" on a line | Brings back every left-out email of the line, also one HR had left out singly | The same |
+
+- **With a word in the search box** a click on a line acts on the emails that match the word. Those are the ones the line shows and counts.
+- **"Remember" and "forget" look at all emails of the subject,** not only at the ones that match. Typing "invoice" and leaving out the line of three invoices blocks next week's invoice. Taking two emails out of a line of 21 blocks nothing.
+- **A line of one email is "one email".** The page sends its ID, never its key, so leaving out a single email remembers nothing.
+- **A click that changes nothing is fine.** The answer says `changed: 0`.
+
+### The three database functions
+
+They are in the SQL file `20261209150000_job_email_leave_out.sql`. Each is a function because its steps must happen together or not at all, and our code sends the database one statement per request (section 8). Each starts the same way: it locks the job's row. So a click and a search page that is saving wait for each other, and the second one sees what the first one did.
+
+**`add_job_emails(p_tenant_id, p_job_id, p_emails)`** saves a page of a search.
+
+1. Lock the job's row.
+2. Add one row per email of the list. For each, look whether its cleaned subject is in `job_left_out_subjects`; if so, the row gets `left_out_at` set to now, and no user.
+3. An email the job already has is skipped.
+4. Answer with how many rows were added.
+
+Without the lock, an email could be saved as "in" in the same moment HR leaves out its line.
+
+**`set_job_email_left_out(p_tenant_id, p_job_id, p_user_id, p_email_id, p_left_out)`** is the click on one email.
+
+1. Lock the job's row. No such job: answer `job_not_found`.
+2. Read the email's cleaned subject. No such email in this job: answer `email_not_found`.
+3. Leave out: set the mark, only when the email is in. Put back: empty the mark, only when it is left out.
+4. After a put back: when no email with that subject is left out any more, delete the subject's row.
+5. Answer.
+
+**`set_job_email_group_left_out(p_tenant_id, p_job_id, p_user_id, p_group_key, p_pattern, p_left_out)`** is the click on a line. `p_group_key` is the line's cleaned subject, `p_pattern` the search pattern or null.
+
+1. Lock the job's row.
+2. Leave out: mark every email with that subject that is in and matches the pattern. Then, when the subject has emails and none of them is in, add the subject's row.
+3. Put back: empty the mark of every email with that subject that is left out and matches the pattern. Then, when none of them is left out, delete the subject's row.
+4. Answer.
+
+Both click functions answer with the same small object: `result`, `changed` (how many emails changed), `subject_left_out` (whether the subject is remembered now), and `total` and `left_out` for the whole job.
+
+### The pieces
+
+| Piece | Where | Its job |
+|---|---|---|
+| The table, the two columns, the three functions | SQL file `20261209150000_job_email_leave_out.sql` | Above |
+| `setEmailLeftOut`, `setGroupLeftOut`, `counts`, `countLeftOutBySubjectSince`, `emailSearchPattern` | `packages/core/src/job-emails.repository.ts` | Call the two click functions; count with plain reads; make the pattern |
+| `setLeftOut`, `leaveOutRequestSchema` | `services/api/src/services/job-email.service.ts` | Check the job, pick the function, map the answer |
+| `JobService.get` | `services/api/src/services/job.service.ts` | A job's answer holds `emailsIn` |
+| `JobEmailList` | `apps/web/src/components/job-email-list.tsx` | The buttons, the grey look, the clicks |
+| `JobApplications` | `apps/web/src/components/job-applications.tsx` | The bar's line, and when "Next" is on |
+| `stepJobIsAt`, `stepJobOpensOn` | `apps/web/src/lib/job-steps.ts` | When CV reading opens (section 10) |
+
+### The addresses
+
+| Address | What it does | Answers |
+|---|---|---|
+| `POST /v1/jobs/:jobId/emails/leave-out` | Leaves out one email or the emails of a line | 200 with `changed`, `subjectLeftOut`, `total`, `leftOut` |
+| `POST /v1/jobs/:jobId/emails/put-back` | Puts them back | The same |
+
+- The body is one of two forms and nothing else: `{ "emailId": "<ID>" }`, or `{ "key": "<the line's key>", "search": "<word or null>" }`. A body with both, or with any further field, gets 400.
+- 404 `job_not_found` for a job that is not the company's, 404 `email_not_found` for an email that is not in the job's list, 409 `job_not_open` for a job that is not open.
+- The user comes from the sign-in check. Every user of the company may do it.
+- The log line of a click holds the job's ID, the email's ID or "a whole line", and how many changed. A line's key is a subject and is never logged.
+
+Three answers gained fields with it. `GET /v1/jobs/:jobId/emails`: `leftOut` and `leftOutBySubject`. The two list addresses: a line's `leftOutCount` and `subjectLeftOut`, a single email's `id`, an email's `leftOut`. `GET /v1/jobs/:jobId`: `emailsIn`.
+
+### The path of one click
+
+1. HR clicks "Leave out" on a line while the box holds "invoice". The page sends the line's key and the word.
+2. The API takes the company and the user from the sign-in check, reads the job and refuses one that is not open.
+3. The repository makes the pattern `%invoice%` and calls `set_job_email_group_left_out`.
+4. The function locks the job, marks the emails, remembers the subject if none is in, and answers.
+5. The page greys the line where it stands and hands the job's two counts to the Applications page, which changes the bar.
+
+### The page
+
+- **Every row ends with a button:** "Leave out" on what is in, "Put back" on what is left out. A group has it beside its count, outside the button that opens the group.
+- **A left-out email** is greyed and carries a "Left out" label. Its button is not greyed.
+- **A group**, by its two numbers: none left out, "21 emails"; some, "21 emails · 1 left out", and "Leave out" takes out the ones still in; all, greyed with "Put back".
+- **"Later mail with this subject is left out too"** stands under a group's subject while the subject is remembered.
+- **Nothing moves after a click,** and the list is not loaded again. The row's look is changed from what was asked, and the job's counts come from the API's answer.
+- **One click at a time.** While one is on its way the other buttons wait, and no group is opened. Two answers that cross could leave an older count on the page.
+- **The sentence above the list** says how many emails the newest search left out by their subject. A real applicant can write a subject HR left out, so this never happens without a word.
+- **The heading** says "Emails found · 23 · 2 left out".
+- **The bar** says "21 of 23 will be read · 2 left out". "Next" is off while a search runs and while no email is in, and the bar then says why.
+- **No popup.** A wrong click is undone in the same spot.
+
+### When CV reading opens
+
+Step 3 opens when the job has at least one email that is in. The row of steps then shows Applications as done and CV reading as the job's step. The job gets no new status, and nothing is confirmed: mail keeps arriving, so the list is never final. HR's real go-ahead is the click that starts the reading in step 3, which is not built.
+
+The frame around the steps knows the number as `job.emailsIn`. It gets it with the job, and the Applications page tells it again after a search has ended and after every click (`setEmailsIn`), but not while a search is moving.
+
+### Traps
+
+- **A line with some emails back in can still have its subject remembered.** HR left out the whole line and put one email back. The line says "Leave out", and the remembering ends only when every one of its left-out emails is back in. It is an open point in `docs/decisions.md`.
+- **"Put back" on a line also brings back an email HR had left out singly,** such as the same CV sent twice. That was the user's choice, for a simple rule.
+- **A reload in the middle of a job's first search shows CV reading as open** for some seconds: the job's answer does not know that a search is running. "Next" on the Applications page stays off.
+- **The sentence about the newest search is counted when the page is loaded.** It stays after HR put those emails back, until the next load.
+- **The page changes a row's look itself.** If another tab changed the same line in between, a line's "1 left out" can be off by one until the list is loaded again. The job's counts in the bar are always the API's.
+- **The functions pass the row rules of `job_left_out_subjects` only because the server role goes past row rules.** In a test database the role that runs them needs the same (`bypassrls`).
+- **`npm test` does not cover the functions.** They were checked with 61 checks on an in-memory Postgres (PGlite) in a scratch folder, which is not the version Supabase runs. A test in the repo is an open point.
+- **`countForJob` in the repository and `insertNew` in `forTenant` have no caller any more.** They were left in place.
+- **When the cleaning rule changes,** the remembered subjects must be cleaned again together with the rows (section 15).
+- **What "Leave out" does on an email that was already read** is not decided. Nothing is read yet.

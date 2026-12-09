@@ -65,6 +65,7 @@ Run this at the end of a task, or whenever the user says "wrap up" (mid-task: re
 - No LangChain or LangGraph, no component library, no embeddings or vector search.
 - Structured logs carry a request ID or a work item ID. Log lines hold IDs only, never CV text, email content, names, contact details or secret keys. The app prints its logs and never writes log files.
 - Tests and evals cover the major items only. Tests: the scorer, masking, the proof-line check, company separation and the cleaning of an email's subject. Evals: the requirements draft, the CV check and fact sheet, the ticks, hidden instructions in a CV, and the top five. Everything else is checked by hand. Tests that come with copied code are kept.
+- A database function is written only where several steps must happen as one, all or none, such as "mark the emails, then remember the subject". What only reads, or needs one statement, is code in a repository. The functions that exist are listed in docs/table-map.md.
 - Database changes are SQL files in supabase/migrations/, forward only, applied only after an explicit go-ahead for that change. The user pastes the file into Supabase's SQL editor. Every file is wrapped in `begin` and `commit` and starts by adding its own name to `applied_migrations`, so it applies completely or not at all and never twice.
 - Code is copied from InstantBot as listed in docs/tech-plan.md section 6. The InstantBot and mailsift repos are read-only unless the user says otherwise.
 

@@ -69,8 +69,9 @@ Changed on 2026-11-17. Before that, every saved candidate was checked against ev
 3. Every listed email is in from the start. HR leaves out what does not belong: one email, or a whole line. Leaving out deletes nothing and can be undone. The product never opens an email that is left out.
 4. A "did not match" list (subjects and senders only) stays available, so HR can pull one in or add another subject word.
 5. Later mail that matches the subject words is in too. A line that HR left out stays left out: later mail with the same subject is left out by itself, and HR is shown that.
+6. Nothing is confirmed in this step. The page says how many emails will be read, and HR goes on with "Next" once a search has ended and at least one email is in. The click that starts the reading, and spends AI money, is made in the next step.
 
-Item 1 was sharpened on 2026-12-08 (task 22): the click, the file kinds, the first day and Spam. Items 2, 3 and 5 were changed on 2026-12-08 and 2026-12-09 (task 23): before, HR ticked the subject groups to include, and later mail came in only when its subject was in a ticked group. The file names are kept since 2026-12-09. Items 3 and 5 are decided and built in task 24. The reasons are in [decisions.md](decisions.md).
+Item 1 was sharpened on 2026-12-08 (task 22): the click, the file kinds, the first day and Spam. Items 2, 3 and 5 were changed on 2026-12-08 and 2026-12-09 (task 23): before, HR ticked the subject groups to include, and later mail came in only when its subject was in a ticked group. The file names are kept since 2026-12-09. Items 3 and 5 were built in task 24 on 2026-12-09, and item 6 was added with it: mail keeps arriving, so the list is never final and is not confirmed. The reasons are in [decisions.md](decisions.md).
 
 ### Step 5: Free code checks (no AI)
 - Dropped: no attachment, wrong file type, exact duplicate file from the same sender, auto-replies, newsletters, empty or broken files.
