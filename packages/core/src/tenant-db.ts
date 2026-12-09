@@ -23,6 +23,7 @@ export type TenantTable =
  * repository calls it only through `forTenant(...).call` below.
  */
 export type TenantFunction =
+  | "add_job_emails"
   | "add_job_requirement"
   | "change_job_requirement"
   | "confirm_job_requirements"
@@ -30,6 +31,8 @@ export type TenantFunction =
   | "list_job_emails_in_group"
   | "remove_job_requirement"
   | "reopen_job_requirements"
+  | "set_job_email_group_left_out"
+  | "set_job_email_left_out"
   | "replace_job_requirements";
 
 type Values = Record<string, unknown>;

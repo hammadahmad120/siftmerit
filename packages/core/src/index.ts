@@ -64,10 +64,12 @@ export {
 } from "./mail-search/clean-subject.js";
 export { JOB_EMAIL_SUBJECT_MAX, JobEmailRepository } from "./job-emails.repository.js";
 export type {
+  JobEmailCounts,
   JobEmailGroupCursor,
   JobEmailGroupRow,
   JobEmailInGroupCursor,
   JobEmailInGroupRow,
+  LeaveOutResult,
   NewJobEmail,
 } from "./job-emails.repository.js";
 export { JobCreateKeyUsedError, JobRepository } from "./jobs.repository.js";
