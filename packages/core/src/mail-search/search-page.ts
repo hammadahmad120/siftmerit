@@ -27,6 +27,7 @@ import {
   type CompanyMailboxes,
 } from "../mailbox/company-mailboxes.js";
 import type { ListedEmail, MailSearch } from "../mailbox/mailsift-client.js";
+import { cleanSubject } from "./clean-subject.js";
 
 /** Emails per page. It is also the most mailsift gives in one answer. */
 export const MAIL_SEARCH_PAGE_SIZE = 100;
@@ -113,11 +114,17 @@ function toNewJobEmail(email: ListedEmail): NewJobEmail | null {
   const time = [email.received_at, email.date].find((value) => !Number.isNaN(Date.parse(value)));
   if (time === undefined) return null;
 
+  const subject = tidy(email.subject, JOB_EMAIL_SUBJECT_MAX);
+  const sender = tidy(email.from, JOB_EMAIL_SENDER_MAX);
+
   return {
     messageId: email.message_id,
-    subject: tidy(email.subject, JOB_EMAIL_SUBJECT_MAX),
-    sender: tidy(email.from, JOB_EMAIL_SENDER_MAX),
+    subject,
+    sender,
     receivedAt: new Date(time).toISOString(),
+    // Worked out from the values as they are saved, so the row's cleaned
+    // subject always belongs to the row's own subject and sender.
+    cleanSubject: cleanSubject(subject, sender),
   };
 }
 

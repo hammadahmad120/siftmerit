@@ -17,6 +17,11 @@ export type NewJobEmail = {
   sender: string;
   /** When the mailbox received the email, as ISO 8601. */
   receivedAt: string;
+  /**
+   * The cleaned subject, from `cleanSubject`. Emails of a job with the same
+   * cleaned subject are shown as one line.
+   */
+  cleanSubject: string;
 };
 
 /**
@@ -52,6 +57,7 @@ export class JobEmailRepository {
           job_id: jobId,
           message_id: email.messageId,
           subject: email.subject,
+          clean_subject: email.cleanSubject,
           sender: email.sender,
           received_at: email.receivedAt,
         })),

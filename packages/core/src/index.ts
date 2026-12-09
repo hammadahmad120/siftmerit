@@ -56,6 +56,7 @@ export {
   searchMailPage,
 } from "./mail-search/search-page.js";
 export type { MailSearchDeps, MailSearchPageResult } from "./mail-search/search-page.js";
+export { cleanSubject, NAME_PART_MAX_WORDS, senderName } from "./mail-search/clean-subject.js";
 export { JobEmailRepository } from "./job-emails.repository.js";
 export type { NewJobEmail } from "./job-emails.repository.js";
 export { JobCreateKeyUsedError, JobRepository } from "./jobs.repository.js";
