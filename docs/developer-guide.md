@@ -46,7 +46,7 @@ Run from the repo root, each in its own terminal.
 | `npm run dev:web` | The web app on `http://localhost:3100`. |
 | `npm run typecheck` | The type check for all four parts. It must pass after every task. |
 | `npm run lint` | ESLint for the web app, with the Next.js rules. A warning fails it. It must pass after every task. |
-| `npm test` | The code tests, run with Node's own test runner. So far: the secret encryption (section 7). |
+| `npm test` | The code tests, run with Node's own test runner. So far: the secret encryption (section 7) and the cleaning of an email's subject (section 15). |
 | `npm run company:create` | Creates a company and its first user (section 8). |
 | `npm run company:add-user` | Adds a user to a company (section 8). |
 | `npm run ai:check` | Development only. One tiny real AI call through the wrapper (section 12). It costs money. |
@@ -1147,7 +1147,7 @@ It runs `draftRequirements` directly, without the queue, saves the list and prin
 
 ## 14. A job's emails: the mail search
 
-The first half of step 2 of a job, "Applications". For an open job the worker searches the company's mailbox and saves one row per email in `job_emails`. The page shows how the search stands and the total. Grouping the emails by subject and letting HR pick the groups are the next tasks (23 and 24), on the same page.
+The first half of step 2 of a job, "Applications". For an open job the worker searches the company's mailbox and saves one row per email in `job_emails`. The page shows how the search stands and the total, and below that the emails found, folded by subject: that list is section 15. Leaving emails out is the next task (24), on the same page.
 
 No AI is used. Mail is found by code.
 
@@ -1162,9 +1162,11 @@ No AI is used. Mail is found by code.
 | `subject` | The subject, cut at 1,000 characters |
 | `sender` | As Gmail gives it, such as `Ali Khan <ali@example.com>`, cut at 500 characters |
 | `received_at` | When Gmail received the email. Not the time the sender's program wrote |
+| `clean_subject` | The subject after cleaning, worked out by our code when the row is saved. Emails of a job with the same cleaned subject are shown as one line (section 15) |
+| `file_names` | The names of the email's PDF and Word files, at most 5, each cut at 255 characters |
 | `listed_at` | When our search saved the row |
 
-- **Never kept:** the email's text, Gmail's short preview, the files or their names.
+- **Never kept:** the email's text, Gmail's short preview and the files. Of the files only the names of the PDF and Word ones are kept, since task 23: a file's name tells HR best whether an email is an application. A picture in a signature is not named.
 - **The same email once per job.** That is a rule of the table (`job_emails_once_per_job`), and the insert skips a row that is already there.
 - **A search only adds.** Nothing changes or deletes a row, and the database gives the server no right to: `service_role` may read and add, nothing else. A later task that marks a row gets the right to change.
 - Rows of groups HR will not pick stay too. Otherwise the next search would add the same emails again as new.
@@ -1176,7 +1178,7 @@ Two columns on other tables belong to the search: `jobs.mailbox_address` (the ma
 
 | Piece | Where | Its job |
 |---|---|---|
-| `JobEmailRepository` | `packages/core/src/job-emails.repository.ts` | `addNew` adds a page of emails and answers how many were new; `countForJob` |
+| `JobEmailRepository` | `packages/core/src/job-emails.repository.ts` | `addNew` adds a page of emails and answers how many were new; `countForJob`; the two reads of the list (section 15) |
 | `searchMailPage`, `mailSearchStart` and the limits | `packages/core/src/mail-search/search-page.ts` | One page: build the search, ask the mailbox, tidy and save the rows |
 | `MailSearchQueue`, `createMailSearchWorker` | `packages/core/src/queue.ts` | The queue `mail-search` |
 | `runMailSearchWorkItem` | `services/worker/src/handlers/mail-search.handler.ts` | The work item of one page: keeps the run in step, queues the next page or finishes |
@@ -1272,7 +1274,8 @@ Two columns, like the mailbox section of Settings. Left, always the same: the ma
 - Whether a search is stuck is decided by the API, with the server's clock, and sent as `stuck`. The page stops asking by itself after 15 minutes and offers "Check again".
 - The mailbox state here is the saved one. The live test is on the Settings screen.
 - A job whose requirements are not confirmed has this step locked and shows the placeholder.
-- The bar at the bottom carries one line. The step's own button comes with the task that lets HR confirm the groups.
+- Below the two columns stands the list of the emails found (section 15).
+- The bar at the bottom carries one line. The step's own button comes with the task that lets HR leave emails out and go on.
 
 ### Traps
 
@@ -1285,3 +1288,88 @@ Two columns, like the mailbox section of Settings. Left, always the same: the ma
 - **A job's subject words and posting date cannot be edited.** A job that hits the limit of 1,000, or was made with the wrong words, needs a new job.
 - **The search also looks in sent mail.** HR's own reply with a PDF attached and the job's words in the subject would be listed. The free checks of a later task can drop mail sent by the mailbox itself.
 - **The posting date limit of 90 days is written twice:** in the API's `job.service.ts` and in the form, `job-form.tsx`. Change both together.
+
+## 15. A job's emails: the list
+
+The second thing HR sees in step 2, below the mailbox search: the emails found, in one card. Emails with the same subject fold into one line with a count; an email whose subject no other email has is a line of its own. HR can look and change nothing; leaving emails out is task 24.
+
+The list exists so that HR can spot what is no application before the product opens anything. That is why the odd emails must stand out, and why a file's name is shown.
+
+### The cleaned subject
+
+Two emails are one line when their cleaned subjects are the same. One function holds the rule: `cleanSubject(subject, sender)` in `packages/core/src/mail-search/clean-subject.ts`. The mail search calls it when it saves a row, and the result is kept in `job_emails.clean_subject`.
+
+| Step | Example |
+|---|---|
+| "Re:", "Fwd:" and "Fw:" at the front are cut, also when repeated | "Re: Fwd: Application" gives "application" |
+| Capitals do not count, several spaces count as one | "APPLICATION  for AI Engineer" gives "application for ai engineer" |
+| The name cut: the part after the last "-" or ":" is cut when it has four words or fewer and one of them is a whole word of the sender's name | "Senior AI Engineer - Muhammad Hammad Ahmad" from "Hammad Shahid" gives "senior ai engineer" |
+
+- **It looks at one email alone.** So an email's line never changes when new mail arrives, and a left-out line (task 24) can be remembered by its cleaned subject.
+- **Whole words only.** With letters, "Ali" would match inside "Specialist". In the test set the invoice comes from "Hireline Jobs Billing" and ends in "job advert": "job" must not match "Jobs".
+- **The sender's name is the name the mailbox shows,** not the address. A sender with no name cuts nothing. A single letter is an initial, not a word.
+- **The long dashes "–" and "—" count as "-".** A dash needs no space beside it.
+- It has a code test of 23 cases beside it (`clean-subject.test.ts`), run by `npm test`.
+
+What the name cut does not do: a CV sent by an agency, from a friend's address or through a job portal carries another sender's name and is not cut; a name in front, in brackets, or with no "-" or ":" before it is not cut; a name with a dash in it ("Ahmed Al-Mansoori") is cut only in half. Those emails stay lines of their own. A wider rule is an open point in `docs/decisions.md`.
+
+### The pieces
+
+| Piece | Where | Its job |
+|---|---|---|
+| `cleanSubject`, `senderName`, `senderAddress` | `packages/core/src/mail-search/clean-subject.ts` | The cleaning rule, and reading a sender apart |
+| Three database functions | SQL files `20261209130000` and `20261209140000` | Count the lines, give the emails of one line, and say from when on an email is new |
+| `listGroups`, `listInGroup` | `packages/core/src/job-emails.repository.ts` | Call the two list functions |
+| `listLines`, `listGroupEmails` | `services/api/src/services/job-email.service.ts` | The page of 50, the cursor, and what a row shows |
+| `JobEmailList` | `apps/web/src/components/job-email-list.tsx` | The card |
+
+### Nothing folded is stored
+
+Each row holds its own cleaned subject. The lines are counted from the rows on every call, by the database, so a line is never out of date. Grouping in the API's code would mean reading every email of the job on each look.
+
+- **`list_job_email_groups`** gives the lines: the cleaned subject as the line's key, the subject as most of its emails spell it, the count, and for a line of one email that email's sender, ID and file names.
+- **`list_job_emails_in_group`** gives the emails of one line, newest first.
+- **`job_emails_new_since`** is called by the other two. An email is "new" when it was listed since the job's newest mail search began, and only when the job also has emails listed before that. So after a first search nothing is marked.
+
+All three only read, take the company's ID, and may be run by the server alone. They are the first database functions that write nothing.
+
+**The order** is: the line with the most emails first; among equal counts the one with the newest email; then the cleaned subject. The single emails all have the count 1, so they stand at the end, newest first.
+
+**The cursor.** The next lines are asked for with the last line shown (its count, its newest time and its key), not with a position. With "lines 51 to 100", a line that leaves the list between two calls moves every line below it up by one, and one would be skipped. The API packs the three values into one base64 text, `nextCursor`, which the page hands back unread. The emails of a line have their own cursor: the time and the row's ID.
+
+**The search word** filters the emails first, and they are folded then. So under a search a line's count is the number of its emails that match, and one applicant inside a big line shows as a line of one.
+
+### The addresses
+
+| Address | What it does | Answers |
+|---|---|---|
+| `POST /v1/jobs/:jobId/emails/groups` | The lines, 50 at a time. The body may hold `search` and `cursor` | 200 with `lines` and `nextCursor`; 404 for a job that is not the company's; 400 for a cursor that is not ours |
+| `POST /v1/jobs/:jobId/emails/groups/emails` | The emails of one line. The body holds `key`, and may hold `search` and `cursor` | 200 with `emails` and `nextCursor`. A key no line has gives an empty list |
+
+Both only read and are still `POST`. The search word and a line's key can hold a person's name, and a web address is written to the logs of hosting services and proxies. In a body they are in no log.
+
+### What a row shows
+
+Every email shows the same row of facts, drawn by one piece, `EmailFacts`: the sender's name, the address, the file's name with a paperclip, the date and time, and a "Gmail" link. On a wide screen they stand in four fixed columns, so all rows line up. A single email has its subject above that row. An email inside a group has no subject: it is the group's own.
+
+- **No headings.** Each part says by its form what it is: the "@", the paperclip and the file's ending, the word "Gmail" with the sign for "opens elsewhere".
+- **On a phone** a row is the name with the day, and the file under it.
+- **An opened group** is a block: its own row is tinted, and its emails are pushed in, with a navy bar down their left side.
+- **The Gmail link is stored nowhere.** The API puts it together from the mailbox the job's list came from and the email's ID: `https://mail.google.com/mail/?authuser=<mailbox>#all/<ID>`. HR must be signed in to that mailbox in the browser.
+
+### When the list is loaded
+
+The page keeps a "version" of the list: the job's newest search and how it ended. The list is loaded when the page opens and when the version changes, which is when a search ends. It is never loaded while a search is moving, so lines do not jump while HR reads. A list that is not on the page yet stays away until the search has ended.
+
+### Traps
+
+- **A changed cleaning rule does not reach the rows saved before.** They keep the old result, so old and new emails with the same subject stop folding together until every row is cleaned again. There is no tool for that yet; in task 23 the test rows were deleted and listed anew.
+- **The cleaning rule is written once, in TypeScript.** Do not copy it into SQL: the two would drift apart.
+- **`shown_subject` is the most common spelling,** not the cleaned subject. The page never shows the cleaned subject.
+- **A cursor's time must go back as the text the database gave.** A JavaScript date keeps thousandths of a second and the database millionths; a time turned into a date would point just beside the last line.
+- **Every call counts all lines of the job again.** That is fine while a search lists at most 1,000 emails. It was not measured: the database held 23 rows.
+- **The functions were tried on an in-memory Postgres** (PGlite, kept outside the repo), which is not the version Supabase runs.
+- **"New" is not "HR has not seen it".** A second search that adds nothing takes the mark off the emails of the search before. It is an open point for task 24.
+- **The server still cannot change or delete a row of `job_emails`.** Task 24 gives the right to change one.
+- **In the test mailbox every sender has the same address,** because all test emails came from one account.
+

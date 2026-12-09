@@ -63,14 +63,14 @@ When creating a job, HR can pick past jobs to bring saved candidates from. HR co
 
 Changed on 2026-11-17. Before that, every saved candidate was checked against every new job. The reason is in [decisions.md](decisions.md).
 
-### Step 4: Emails are picked (no AI)
-1. HR clicks "Search mailbox" on the job's Applications page. Code then lists the emails in the date range that carry a PDF or Word (`.docx`) file and whose subject **contains** the words of one of the job's subject phrases. It is not an exact match. Only light details are kept: the subject, the sender and the time the mailbox received the email. No bodies, no attachments. An email with an old `.doc` file, only a link to a CV, or no file is not listed. The search starts one day before the posting date, so that nothing of the posting day is lost in any time zone. Spam is not searched, and the page tells HR to look there.
-2. Code groups them by subject with counts, for example "Application for Accountant (64)".
-3. HR ticks the groups to include and confirms.
+### Step 4: Emails are found, and HR leaves out what does not belong (no AI)
+1. HR clicks "Search mailbox" on the job's Applications page. Code then lists the emails in the date range that carry a PDF or Word (`.docx`) file and whose subject **contains** the words of one of the job's subject phrases. It is not an exact match. Only light details are kept: the subject, the sender, the time the mailbox received the email and the names of its PDF and Word files. No bodies, no attachments. An email with an old `.doc` file, only a link to a CV, or no file is not listed. The search starts one day before the posting date, so that nothing of the posting day is lost in any time zone. Spam is not searched, and the page tells HR to look there.
+2. The page lists the emails found. Emails with the same subject are shown as one line with a count, for example "Application for Accountant (64)", which opens to show its emails; an email whose subject no other email has is a line of its own. "The same" ignores capitals, extra spaces, "Re:" and "Fwd:" in front, and the sender's own name after the last dash or colon. Every email shows its sender, the sender's address, the name of its file, when it was received, and a link that opens it in Gmail. A search box filters the list.
+3. Every listed email is in from the start. HR leaves out what does not belong: one email, or a whole line. Leaving out deletes nothing and can be undone. The product never opens an email that is left out.
 4. A "did not match" list (subjects and senders only) stays available, so HR can pull one in or add another subject word.
-5. HR's choice is remembered. Later mail with a matching subject is included automatically.
+5. Later mail that matches the subject words is in too. A line that HR left out stays left out: later mail with the same subject is left out by itself, and HR is shown that.
 
-Item 1 was sharpened on 2026-12-08 (task 22): the click, the file kinds, the first day and Spam. The reasons are in [decisions.md](decisions.md).
+Item 1 was sharpened on 2026-12-08 (task 22): the click, the file kinds, the first day and Spam. Items 2, 3 and 5 were changed on 2026-12-08 and 2026-12-09 (task 23): before, HR ticked the subject groups to include, and later mail came in only when its subject was in a ticked group. The file names are kept since 2026-12-09. Items 3 and 5 are decided and built in task 24. The reasons are in [decisions.md](decisions.md).
 
 ### Step 5: Free code checks (no AI)
 - Dropped: no attachment, wrong file type, exact duplicate file from the same sender, auto-replies, newsletters, empty or broken files.

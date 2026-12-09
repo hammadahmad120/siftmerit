@@ -64,7 +64,7 @@ Run this at the end of a task, or whenever the user says "wrap up" (mid-task: re
 - Agent tools are thin wrappers around workflow actions that a screen button also calls. Actions that cost AI money or delete data need HR's confirm click.
 - No LangChain or LangGraph, no component library, no embeddings or vector search.
 - Structured logs carry a request ID or a work item ID. Log lines hold IDs only, never CV text, email content, names, contact details or secret keys. The app prints its logs and never writes log files.
-- Tests and evals cover the major items only. Tests: the scorer, masking, the proof-line check and company separation. Evals: the requirements draft, the CV check and fact sheet, the ticks, hidden instructions in a CV, and the top five. Everything else is checked by hand. Tests that come with copied code are kept.
+- Tests and evals cover the major items only. Tests: the scorer, masking, the proof-line check, company separation and the cleaning of an email's subject. Evals: the requirements draft, the CV check and fact sheet, the ticks, hidden instructions in a CV, and the top five. Everything else is checked by hand. Tests that come with copied code are kept.
 - Database changes are SQL files in supabase/migrations/, forward only, applied only after an explicit go-ahead for that change. The user pastes the file into Supabase's SQL editor. Every file is wrapped in `begin` and `commit` and starts by adding its own name to `applied_migrations`, so it applies completely or not at all and never twice.
 - Code is copied from InstantBot as listed in docs/tech-plan.md section 6. The InstantBot and mailsift repos are read-only unless the user says otherwise.
 
@@ -96,7 +96,7 @@ Run from the repo root.
 - `npm run dev:worker`: starts the worker and reruns it when a file changes. It listens to the work queue in Redis, runs each work item and saves its status in Postgres. Redis must be running; on the development machine it starts at boot (`redis-cli ping` answers `PONG`). It needs `SUPABASE_URL`, `SUPABASE_SECRET_KEY` and `OPENAI_API_KEY` in `.env`, because it makes the AI calls, and the mailbox settings (`GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `MAILSIFT_SERVER_KEY`, `MAILBOX_SECRET_KEY`), because it reads the companies' mailboxes. For a mail search mailsift must be running, as for the Settings screen.
 - `npm run dev:web`: starts the web app on `http://localhost:3100` and reloads it when a file changes.
 - `npm run typecheck`: checks every part that has a `typecheck` script.
-- `npm test`: runs the code tests with Node's own test runner. So far: the secret encryption in `packages/core`.
+- `npm test`: runs the code tests with Node's own test runner. So far, both in `packages/core`: the secret encryption and the cleaning of an email's subject.
 - `npm run lint`: checks the web app's code with ESLint and the Next.js rules. A warning fails it. When a rule flags something that is fine, the line gets a short comment saying why, or that one rule is switched off after asking the user.
 - `npm run company:create -- --company "<name>" --email <email>`: creates a company and its first user, the owner. `--test` marks a test company, `--password` sets the password by hand, `--slug` sets the short name by hand.
 - `npm run company:add-user -- --company <short name> --email <email>`: adds a user to a company as a member.
