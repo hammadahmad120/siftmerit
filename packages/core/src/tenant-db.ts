@@ -26,6 +26,8 @@ export type TenantFunction =
   | "add_job_requirement"
   | "change_job_requirement"
   | "confirm_job_requirements"
+  | "list_job_email_groups"
+  | "list_job_emails_in_group"
   | "remove_job_requirement"
   | "reopen_job_requirements"
   | "replace_job_requirements";

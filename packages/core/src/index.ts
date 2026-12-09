@@ -57,8 +57,14 @@ export {
 } from "./mail-search/search-page.js";
 export type { MailSearchDeps, MailSearchPageResult } from "./mail-search/search-page.js";
 export { cleanSubject, NAME_PART_MAX_WORDS, senderName } from "./mail-search/clean-subject.js";
-export { JobEmailRepository } from "./job-emails.repository.js";
-export type { NewJobEmail } from "./job-emails.repository.js";
+export { JOB_EMAIL_SUBJECT_MAX, JobEmailRepository } from "./job-emails.repository.js";
+export type {
+  JobEmailGroupCursor,
+  JobEmailGroupRow,
+  JobEmailInGroupCursor,
+  JobEmailInGroupRow,
+  NewJobEmail,
+} from "./job-emails.repository.js";
 export { JobCreateKeyUsedError, JobRepository } from "./jobs.repository.js";
 export type { JobRow, JobStatus, JobSummaryRow, NewJob } from "./jobs.repository.js";
 export {

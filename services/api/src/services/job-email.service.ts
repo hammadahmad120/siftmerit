@@ -1,11 +1,15 @@
 import {
+  JOB_EMAIL_SUBJECT_MAX,
   MAIL_SEARCH_MAX_PAGES,
   MAIL_SEARCH_PAGE_SIZE,
   MAIL_SEARCH_STALE_AFTER_MS,
   mailSearchStart,
   QueueUnavailableError,
   sameMailboxAddress,
+  senderName,
   WorkRunAlreadyActiveError,
+  type JobEmailGroupRow,
+  type JobEmailInGroupRow,
   type JobEmailRepository,
   type JobRepository,
   type JobRow,
@@ -16,7 +20,12 @@ import {
   type WorkRunRow,
 } from "@siftmerit/core";
 import { z } from "zod";
-import { ConflictError, NotFoundError, ServiceUnavailableError } from "../lib/errors.js";
+import {
+  ConflictError,
+  NotFoundError,
+  ServiceUnavailableError,
+  ValidationError,
+} from "../lib/errors.js";
 
 /**
  * What a caller sends to start a search: the search the page was looking at
@@ -28,6 +37,83 @@ import { ConflictError, NotFoundError, ServiceUnavailableError } from "../lib/er
 export const startSearchRequestSchema = z.object({
   seenRunId: z.uuid().nullable().optional(),
 });
+
+/** How many lines, and how many emails of an opened line, one call gives. */
+export const JOB_EMAIL_LIST_PAGE = 50;
+
+/** The longest word HR may search the list for. */
+export const JOB_EMAIL_SEARCH_MAX = 100;
+
+/**
+ * The longest cursor a caller may send. A cursor holds a cleaned subject, and
+ * a long one in a script of several bytes per letter grows when it is packed.
+ */
+const CURSOR_MAX = 8000;
+
+const searchField = z.string().max(JOB_EMAIL_SEARCH_MAX).nullable().optional();
+const cursorField = z.string().max(CURSOR_MAX).nullable().optional();
+
+/**
+ * What a caller sends to get the lines of a job's email list: a word to
+ * search for, and the cursor of the last answer to get the lines after it.
+ * Both may be left out.
+ */
+export const listLinesRequestSchema = z.object({
+  search: searchField,
+  cursor: cursorField,
+});
+
+/**
+ * What a caller sends to get the emails of one line: the line's key as the
+ * list of lines gave it, and the same two as above.
+ */
+export const listGroupEmailsRequestSchema = z.object({
+  key: z.string().max(JOB_EMAIL_SUBJECT_MAX),
+  search: searchField,
+  cursor: cursorField,
+});
+
+/** One line of a job's email list: several emails with the same subject, or one email. */
+export type EmailLineView = {
+  /** Names the line. Handed back to get the line's emails. */
+  key: string;
+  /** The subject as most of the line's emails spell it. Empty for no subject. */
+  subject: string;
+  /** How many emails the line holds. Under a search: how many of them match. */
+  count: number;
+  /** How many of them were added by the job's newest search. */
+  newCount: number;
+  /** When the newest of them was received. */
+  newestReceivedAt: string;
+  /** For a line of one email: the sender as the mailbox gave it. Null for a line of several. */
+  sender: string | null;
+  /** For a line of one email: the sender's name, or the address when there is no name. */
+  senderName: string | null;
+};
+
+export type EmailLinesView = {
+  lines: EmailLineView[];
+  /** Hand it back to get the next lines. Null when these were the last. */
+  nextCursor: string | null;
+};
+
+/** One email of an opened line. */
+export type GroupEmailView = {
+  id: string;
+  subject: string;
+  /** The sender as the mailbox gave it, such as `Ali Khan <ali@example.com>`. */
+  sender: string;
+  /** The sender's name, or the address when there is no name. */
+  senderName: string;
+  receivedAt: string;
+  /** Added by the job's newest search. */
+  isNew: boolean;
+};
+
+export type GroupEmailsView = {
+  emails: GroupEmailView[];
+  nextCursor: string | null;
+};
 
 /**
  * Where the company's mailbox stands, as it is saved. No live test is made
@@ -132,6 +218,82 @@ function toView(
 
 function jobNotFound(): NotFoundError {
   return new NotFoundError("This job does not exist.", "job_not_found");
+}
+
+/** What the page shows for a sender: the name, or the address when there is none. */
+function shownSenderName(sender: string): string {
+  return senderName(sender) ?? sender.replace(/[<>]/g, "").trim();
+}
+
+function toLineView(row: JobEmailGroupRow): EmailLineView {
+  return {
+    key: row.group_key,
+    subject: row.shown_subject,
+    count: row.email_count,
+    newCount: row.new_count,
+    newestReceivedAt: row.newest_received_at,
+    sender: row.only_sender,
+    senderName: row.only_sender === null ? null : shownSenderName(row.only_sender),
+  };
+}
+
+function toGroupEmailView(row: JobEmailInGroupRow): GroupEmailView {
+  return {
+    id: row.email_id,
+    subject: row.email_subject,
+    sender: row.email_sender,
+    senderName: shownSenderName(row.email_sender),
+    receivedAt: row.email_received_at,
+    isNew: row.is_new,
+  };
+}
+
+/** The word HR typed, or null when the box is empty or holds only spaces. */
+function searchWord(search: string | null | undefined): string | null {
+  const word = (search ?? "").trim();
+  return word === "" ? null : word;
+}
+
+// A cursor is the last line, or the last email, of an answer. The web app
+// gets it as one text it cannot read, and hands it back unchanged to get
+// what comes after. Inside it are the values the database sorts by.
+//
+// It is not a secret and not a right: a made-up cursor only moves the place
+// in the caller's own company's list. It is still checked, so a broken one
+// gets a clear 400 and never reaches the database as a wrong type.
+
+/** A time as the database wrote it. Kept as text: its millionths of a second must survive. */
+const cursorTime = z
+  .string()
+  .max(64)
+  .refine((value) => !Number.isNaN(Date.parse(value)));
+
+/** The count, the newest time and the key of a line. */
+const lineCursorSchema = z.tuple([
+  z.number().int().min(1),
+  cursorTime,
+  z.string().max(JOB_EMAIL_SUBJECT_MAX),
+]);
+
+/** The time and the ID of an email. */
+const emailCursorSchema = z.tuple([cursorTime, z.uuid()]);
+
+function writeCursor(parts: unknown[]): string {
+  return Buffer.from(JSON.stringify(parts), "utf8").toString("base64url");
+}
+
+function readCursor<Parts>(cursor: string, schema: z.ZodType<Parts>): Parts {
+  let parts: unknown;
+  try {
+    parts = JSON.parse(Buffer.from(cursor, "base64url").toString("utf8"));
+  } catch {
+    parts = undefined;
+  }
+  const checked = schema.safeParse(parts);
+  if (!checked.success) {
+    throw new ValidationError("This place in the list is not valid. Load the list again.");
+  }
+  return checked.data;
 }
 
 /**
@@ -284,6 +446,88 @@ export class JobEmailService {
     }
 
     return { started: true, emails: await this.view(tenantId, job) };
+  }
+
+  /**
+   * The lines of a job's email list, `JOB_EMAIL_LIST_PAGE` at a time. Emails
+   * with the same cleaned subject are one line; the line with the most
+   * emails comes first, and the single emails stand at the end, newest
+   * first.
+   *
+   * `search` is a word HR typed: only emails whose subject or sender holds
+   * it are counted. `cursor` is the `nextCursor` of the answer before; with
+   * it the answer holds the lines that come after.
+   *
+   * One more line than a page is asked for. When it comes, there is more to
+   * show, and the cursor of the last line shown is handed out.
+   *
+   * The job and the lines are asked for side by side. The lines hold only
+   * this company's rows whatever the job's ID is, and they are thrown away
+   * when the job turns out not to be the company's.
+   */
+  async listLines(
+    tenantId: string,
+    jobId: string,
+    request: { search?: string | null; cursor?: string | null },
+  ): Promise<EmailLinesView> {
+    if (!z.uuid().safeParse(jobId).success) throw jobNotFound();
+
+    const after = request.cursor ? readCursor(request.cursor, lineCursorSchema) : null;
+
+    const [job, rows] = await Promise.all([
+      this.jobs.findById(tenantId, jobId),
+      this.jobEmails.listGroups(tenantId, jobId, {
+        search: searchWord(request.search),
+        after: after && { count: after[0], newestReceivedAt: after[1], key: after[2] },
+        limit: JOB_EMAIL_LIST_PAGE + 1,
+      }),
+    ]);
+    if (!job) throw jobNotFound();
+
+    const shown = rows.slice(0, JOB_EMAIL_LIST_PAGE);
+    const last = shown.at(-1);
+    return {
+      lines: shown.map(toLineView),
+      nextCursor:
+        rows.length > JOB_EMAIL_LIST_PAGE && last
+          ? writeCursor([last.email_count, last.newest_received_at, last.group_key])
+          : null,
+    };
+  }
+
+  /**
+   * The emails of one line, newest first, `JOB_EMAIL_LIST_PAGE` at a time.
+   * `key` names the line, as `listLines` gave it. `search` and `cursor` work
+   * as in `listLines`. A key no line has gives an empty answer.
+   */
+  async listGroupEmails(
+    tenantId: string,
+    jobId: string,
+    request: { key: string; search?: string | null; cursor?: string | null },
+  ): Promise<GroupEmailsView> {
+    if (!z.uuid().safeParse(jobId).success) throw jobNotFound();
+
+    const after = request.cursor ? readCursor(request.cursor, emailCursorSchema) : null;
+
+    const [job, rows] = await Promise.all([
+      this.jobs.findById(tenantId, jobId),
+      this.jobEmails.listInGroup(tenantId, jobId, request.key, {
+        search: searchWord(request.search),
+        after: after && { receivedAt: after[0], id: after[1] },
+        limit: JOB_EMAIL_LIST_PAGE + 1,
+      }),
+    ]);
+    if (!job) throw jobNotFound();
+
+    const shown = rows.slice(0, JOB_EMAIL_LIST_PAGE);
+    const last = shown.at(-1);
+    return {
+      emails: shown.map(toGroupEmailView),
+      nextCursor:
+        rows.length > JOB_EMAIL_LIST_PAGE && last
+          ? writeCursor([last.email_received_at, last.email_id])
+          : null,
+    };
   }
 
   /** Reads what the page shows for a job that is known to be the company's. */

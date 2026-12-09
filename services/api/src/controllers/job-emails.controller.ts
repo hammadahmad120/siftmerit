@@ -1,6 +1,11 @@
 import type { NextFunction, Request, Response } from "express";
 import { UnauthorizedError } from "../lib/errors.js";
-import { startSearchRequestSchema, type JobEmailService } from "../services/job-email.service.js";
+import {
+  listGroupEmailsRequestSchema,
+  listLinesRequestSchema,
+  startSearchRequestSchema,
+  type JobEmailService,
+} from "../services/job-email.service.js";
 import { routeParam } from "./jobs.controller.js";
 
 /**
@@ -8,8 +13,11 @@ import { routeParam } from "./jobs.controller.js";
  * one per address.
  *
  * All need a signed-in user: `req.tenantId` is set by the two sign-in steps
- * that run before. The company is never read from the request. No answer
- * holds an email's subject or sender yet, only counts; log lines hold IDs.
+ * that run before. The company is never read from the request.
+ *
+ * The two list addresses answer with subjects and senders, for the signed-in
+ * company's own user. Nothing of that is logged, and neither is the word HR
+ * searched for: it can be a person's name. Log lines hold IDs only.
  */
 export function createJobEmailsController(jobEmailService: JobEmailService) {
   return {
@@ -69,6 +77,63 @@ export function createJobEmailsController(jobEmailService: JobEmailService) {
           });
         }
         res.status(answer.started ? 202 : 200).json(answer);
+      } catch (error) {
+        next(error);
+      }
+    },
+
+    /**
+     * `POST /v1/jobs/:jobId/emails/groups`: the lines of the job's email
+     * list. Emails with the same subject are one line with a count; the
+     * biggest line comes first and the single emails last, newest first.
+     *
+     * It only reads, and is still a POST: the body holds `search`, a word HR
+     * typed, and `cursor`, the `nextCursor` of the answer before. Both can
+     * hold a person's name, and a web address is written to logs along the
+     * way, so they travel in the body. Both may be left out.
+     *
+     * 200 with `lines` and `nextCursor` (null after the last lines). A job
+     * that is not the company's: 404. A cursor that is not one of ours: 400.
+     */
+    listLines: async (req: Request, res: Response, next: NextFunction) => {
+      try {
+        if (!req.tenantId) {
+          throw new UnauthorizedError();
+        }
+
+        const request = listLinesRequestSchema.parse(req.body ?? {});
+        const answer = await jobEmailService.listLines(
+          req.tenantId,
+          routeParam(req.params.jobId),
+          request,
+        );
+        res.json(answer);
+      } catch (error) {
+        next(error);
+      }
+    },
+
+    /**
+     * `POST /v1/jobs/:jobId/emails/groups/emails`: the emails of one line,
+     * newest first. The body holds `key`, the line's key as the list of
+     * lines gave it, and `search` and `cursor` as above.
+     *
+     * 200 with `emails` and `nextCursor`. A key no line has gives an empty
+     * list, not an error: the line may have left the list a moment ago.
+     */
+    listGroupEmails: async (req: Request, res: Response, next: NextFunction) => {
+      try {
+        if (!req.tenantId) {
+          throw new UnauthorizedError();
+        }
+
+        const request = listGroupEmailsRequestSchema.parse(req.body ?? {});
+        const answer = await jobEmailService.listGroupEmails(
+          req.tenantId,
+          routeParam(req.params.jobId),
+          request,
+        );
+        res.json(answer);
       } catch (error) {
         next(error);
       }

@@ -25,11 +25,58 @@ export type NewJobEmail = {
 };
 
 /**
+ * One line of a job's email list, as the database function
+ * `list_job_email_groups` gives it. Emails with the same cleaned subject are
+ * one line.
+ */
+export type JobEmailGroupRow = {
+  /** The cleaned subject. It names the line, and it is part of the cursor. */
+  group_key: string;
+  /** The subject as most of the line's emails spell it. */
+  shown_subject: string;
+  /** How many emails the line holds. Under a search: how many of them match. */
+  email_count: number;
+  /** How many of them were added by the job's newest search. */
+  new_count: number;
+  /** When the newest of them was received. */
+  newest_received_at: string;
+  /** The sender, when the line holds one email. Null for a line of several. */
+  only_sender: string | null;
+};
+
+/**
+ * The last line a page already shows. The next lines are the ones that come
+ * after it in the list's order. The values are handed back exactly as a row
+ * gave them: the time keeps its millionths of a second that way.
+ */
+export type JobEmailGroupCursor = {
+  count: number;
+  newestReceivedAt: string;
+  key: string;
+};
+
+/** One email of a line, as the database function `list_job_emails_in_group` gives it. */
+export type JobEmailInGroupRow = {
+  email_id: string;
+  email_subject: string;
+  email_sender: string;
+  email_received_at: string;
+  /** Added by the job's newest search. */
+  is_new: boolean;
+};
+
+/** The last email of a line a page already shows. */
+export type JobEmailInGroupCursor = {
+  receivedAt: string;
+  id: string;
+};
+
+/**
  * The job_emails table: the one list of emails of a job. A mail search adds
  * a row for every email it finds; every later step works on these rows.
  *
- * It only adds and counts. Nothing here changes or deletes a row, and the
- * database gives the server no right to: an email that is listed stays
+ * It only adds, counts and reads. Nothing here changes or deletes a row, and
+ * the database gives the server no right to: an email that is listed stays
  * listed, so a second search adds only what is new.
  *
  * Company separation: every function takes the company's ID first and reaches
@@ -78,5 +125,58 @@ export class JobEmailRepository {
 
     if (error) throw toDatabaseError("job_emails count", error);
     return count ?? 0;
+  }
+
+  /**
+   * The lines of a job's email list: emails with the same cleaned subject
+   * are one line. The line with the most emails comes first; the single
+   * emails stand at the end, newest first.
+   *
+   * Nothing folded is stored. The database counts the lines from the rows on
+   * every call, so a line is never out of date.
+   *
+   * `search` is a word HR typed, or null: only emails whose subject or
+   * sender holds it are counted. `after` is the last line the page already
+   * shows, or null for the first lines. `jobId` must have the form of an ID.
+   */
+  async listGroups(
+    tenantId: string,
+    jobId: string,
+    options: { search: string | null; after: JobEmailGroupCursor | null; limit: number },
+  ): Promise<JobEmailGroupRow[]> {
+    const { data, error } = await forTenant(this.db, tenantId).call("list_job_email_groups", {
+      p_job_id: jobId,
+      p_search: options.search,
+      p_after_count: options.after?.count ?? null,
+      p_after_newest: options.after?.newestReceivedAt ?? null,
+      p_after_key: options.after?.key ?? null,
+      p_limit: options.limit,
+    });
+
+    if (error) throw toDatabaseError("job_emails list groups", error);
+    return (data ?? []) as JobEmailGroupRow[];
+  }
+
+  /**
+   * The emails of one line, newest first. `groupKey` is the line's cleaned
+   * subject. `search` and `after` work as in `listGroups`.
+   */
+  async listInGroup(
+    tenantId: string,
+    jobId: string,
+    groupKey: string,
+    options: { search: string | null; after: JobEmailInGroupCursor | null; limit: number },
+  ): Promise<JobEmailInGroupRow[]> {
+    const { data, error } = await forTenant(this.db, tenantId).call("list_job_emails_in_group", {
+      p_job_id: jobId,
+      p_group_key: groupKey,
+      p_search: options.search,
+      p_after_received_at: options.after?.receivedAt ?? null,
+      p_after_id: options.after?.id ?? null,
+      p_limit: options.limit,
+    });
+
+    if (error) throw toDatabaseError("job_emails list in group", error);
+    return (data ?? []) as JobEmailInGroupRow[];
   }
 }

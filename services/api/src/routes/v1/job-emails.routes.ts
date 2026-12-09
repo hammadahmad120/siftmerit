@@ -7,6 +7,8 @@ export function createJobEmailsRoutes(deps: {
   jobEmailsController: {
     get: RequestHandler;
     startSearch: RequestHandler;
+    listLines: RequestHandler;
+    listGroupEmails: RequestHandler;
   };
 }) {
   const router = Router();
@@ -22,6 +24,21 @@ export function createJobEmailsRoutes(deps: {
     deps.requireUser,
     deps.requireTenant,
     deps.jobEmailsController.startSearch,
+  );
+  // Both only read. They are POST because what they are asked with (a search
+  // word, a subject) can hold a person's name and must stay out of the web
+  // address.
+  router.post(
+    "/jobs/:jobId/emails/groups",
+    deps.requireUser,
+    deps.requireTenant,
+    deps.jobEmailsController.listLines,
+  );
+  router.post(
+    "/jobs/:jobId/emails/groups/emails",
+    deps.requireUser,
+    deps.requireTenant,
+    deps.jobEmailsController.listGroupEmails,
   );
 
   return router;
