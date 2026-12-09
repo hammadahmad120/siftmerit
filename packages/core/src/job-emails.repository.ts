@@ -89,14 +89,12 @@ export type JobEmailInGroupRow = {
   email_left_out: boolean;
 };
 
-/** Three numbers about a job's emails. */
+/** Two numbers about a job's emails. */
 export type JobEmailCounts = {
   /** How many emails the job has listed. */
   total: number;
   /** How many of them are left out. */
   leftOut: number;
-  /** How many the job's newest search saved already left out, because of their subject. */
-  newLeftOutBySubject: number;
 };
 
 /**
@@ -225,41 +223,39 @@ export class JobEmailRepository {
   }
 
   /**
-   * How many emails a job has, how many of them are left out, and how many
-   * the newest search saved already left out because of their subject.
-   *
-   * Three counts, asked side by side. They only read, so they need no
-   * database function to tie them together.
-   *
-   * `newSince` is the moment the job's newest search began, or null when it
-   * was never searched. An email saved since then that is left out and has
-   * no user was left out by its subject, not by a person: the page tells HR
-   * about these, so that a real applicant who wrote a left-out subject is
-   * not missed without a word. `jobId` must have the form of an ID.
+   * How many emails a job has, and how many of them are left out. Two
+   * counts, asked side by side. They only read, so they need no database
+   * function to tie them together. `jobId` must have the form of an ID.
    */
-  async counts(tenantId: string, jobId: string, newSince: string | null): Promise<JobEmailCounts> {
+  async counts(tenantId: string, jobId: string): Promise<JobEmailCounts> {
     const company = forTenant(this.db, tenantId);
-    const [total, leftOut, fresh] = await Promise.all([
+    const [total, leftOut] = await Promise.all([
       company.count("job_emails").eq("job_id", jobId),
       company.count("job_emails").eq("job_id", jobId).not("left_out_at", "is", null),
-      newSince === null
-        ? null
-        : company
-            .count("job_emails")
-            .eq("job_id", jobId)
-            .not("left_out_at", "is", null)
-            .is("left_out_by", null)
-            .gte("listed_at", newSince),
     ]);
 
     if (total.error) throw toDatabaseError("job_emails count", total.error);
     if (leftOut.error) throw toDatabaseError("job_emails count left out", leftOut.error);
-    if (fresh?.error) throw toDatabaseError("job_emails count left out by subject", fresh.error);
-    return {
-      total: total.count ?? 0,
-      leftOut: leftOut.count ?? 0,
-      newLeftOutBySubject: fresh?.count ?? 0,
-    };
+    return { total: total.count ?? 0, leftOut: leftOut.count ?? 0 };
+  }
+
+  /**
+   * How many emails were saved already left out since `since`, because of
+   * their subject and not by a person: they are left out and carry no user.
+   * `since` is the moment the job's newest search began. The page tells HR
+   * about these, so that a real applicant who wrote a left-out subject is
+   * not missed without a word.
+   */
+  async countLeftOutBySubjectSince(tenantId: string, jobId: string, since: string): Promise<number> {
+    const { count, error } = await forTenant(this.db, tenantId)
+      .count("job_emails")
+      .eq("job_id", jobId)
+      .not("left_out_at", "is", null)
+      .is("left_out_by", null)
+      .gte("listed_at", since);
+
+    if (error) throw toDatabaseError("job_emails count left out by subject", error);
+    return count ?? 0;
   }
 
   /**

@@ -1,5 +1,6 @@
 import {
   JobCreateKeyUsedError,
+  type JobEmailRepository,
   type JobRepository,
   type JobRow,
   type JobSummaryRow,
@@ -94,13 +95,22 @@ export type JobView = {
   status: string;
   /** When HR confirmed the requirements. Null while the job is a draft. */
   requirementsConfirmedAt: string | null;
+  /**
+   * How many of the job's listed emails are in, that is not left out by HR.
+   * The step "CV reading" opens when there is at least one.
+   */
+  emailsIn: number;
   createdAt: string;
 };
 
 /** A job in the list: the short fields only. The description and the confirm time are left out. */
-export type JobSummaryView = Omit<JobView, "description" | "requirementsConfirmedAt">;
+export type JobSummaryView = Omit<
+  JobView,
+  "description" | "requirementsConfirmedAt" | "emailsIn"
+>;
 
-function toView(row: JobRow): JobView {
+/** `emailsIn` is 0 for a job that was just created: nothing is listed for it yet. */
+function toView(row: JobRow, emailsIn = 0): JobView {
   return {
     id: row.id,
     title: row.title,
@@ -109,6 +119,7 @@ function toView(row: JobRow): JobView {
     postingDate: row.posting_date,
     status: row.status,
     requirementsConfirmedAt: row.requirements_confirmed_at,
+    emailsIn,
     createdAt: row.created_at,
   };
 }
@@ -158,7 +169,10 @@ function choosePostingDate(given: string | undefined): string {
  * never from the request.
  */
 export class JobService {
-  constructor(private readonly jobs: JobRepository) {}
+  constructor(
+    private readonly jobs: JobRepository,
+    private readonly jobEmails: JobEmailRepository,
+  ) {}
 
   /**
    * Saves a new job. `created` is false when the company already has a job
@@ -212,6 +226,7 @@ export class JobService {
     if (!row) {
       throw new NotFoundError("This job does not exist.", "job_not_found");
     }
-    return toView(row);
+    const counts = await this.jobEmails.counts(tenantId, row.id);
+    return toView(row, counts.total - counts.leftOut);
   }
 }

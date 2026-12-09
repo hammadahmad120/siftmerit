@@ -1,6 +1,7 @@
 import type { NextFunction, Request, Response } from "express";
 import { UnauthorizedError } from "../lib/errors.js";
 import {
+  leaveOutRequestSchema,
   listGroupEmailsRequestSchema,
   listLinesRequestSchema,
   startSearchRequestSchema,
@@ -20,7 +21,49 @@ import { routeParam } from "./jobs.controller.js";
  * searched for: it can be a person's name. Log lines hold IDs only.
  */
 export function createJobEmailsController(jobEmailService: JobEmailService) {
+  /**
+   * `POST /v1/jobs/:jobId/emails/leave-out` and `.../put-back` do the same
+   * with one word turned round, so they share this.
+   *
+   * The body holds `emailId`, for one email, or `key` for a line, with
+   * `search` when a word is in the search box. 200 with how many emails
+   * changed, whether the line's subject is left out for later mail now, and
+   * the job's two counts. A job or an email that is not the company's: 404.
+   * A job that is not open: 409 `job_not_open`.
+   */
+  const setLeftOut =
+    (leftOut: boolean) => async (req: Request, res: Response, next: NextFunction) => {
+      try {
+        if (!req.tenantId || !req.userId) {
+          throw new UnauthorizedError();
+        }
+
+        const jobId = routeParam(req.params.jobId);
+        const request = leaveOutRequestSchema.parse(req.body ?? {});
+        const answer = await jobEmailService.setLeftOut(
+          req.tenantId,
+          req.userId,
+          jobId,
+          request,
+          leftOut,
+        );
+        // IDs and counts only. A line's key is a subject and is not logged.
+        req.log.info(leftOut ? "emails left out" : "emails put back", {
+          jobId,
+          emailId: "emailId" in request ? request.emailId : undefined,
+          wholeLine: !("emailId" in request),
+          changed: answer.changed,
+        });
+        res.json(answer);
+      } catch (error) {
+        next(error);
+      }
+    };
+
   return {
+    leaveOut: setLeftOut(true),
+    putBack: setLeftOut(false),
+
     /**
      * `GET /v1/jobs/:jobId/emails`: where the company's mailbox stands, the
      * job's newest mail search (or null) and how many emails are listed. A

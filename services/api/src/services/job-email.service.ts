@@ -74,6 +74,30 @@ export const listGroupEmailsRequestSchema = z.object({
   cursor: cursorField,
 });
 
+/**
+ * What a caller sends to leave emails out or to put them back. One of two
+ * forms: one email by its ID, or a line by its key. With a line, `search` is
+ * the word in the search box: the click acts on the line's emails that match
+ * it, which are the ones the page shows. The company, the user and the job
+ * are not part of it.
+ */
+export const leaveOutRequestSchema = z.union([
+  z.strictObject({ emailId: z.uuid() }),
+  z.strictObject({ key: z.string().max(JOB_EMAIL_SUBJECT_MAX), search: searchField }),
+]);
+export type LeaveOutRequest = z.infer<typeof leaveOutRequestSchema>;
+
+/** How a "Leave out" or a "Put back" ended. */
+export type LeaveOutView = {
+  /** How many emails changed. 0 when they already were as asked. */
+  changed: number;
+  /** The subject is a left-out subject now: later mail with it is left out too. */
+  subjectLeftOut: boolean;
+  /** The job's emails, and how many of them are left out, after the click. */
+  total: number;
+  leftOut: number;
+};
+
 /** One line of a job's email list: several emails with the same subject, or one email. */
 export type EmailLineView = {
   /** Names the line. Handed back to get the line's emails. */
@@ -86,8 +110,12 @@ export type EmailLineView = {
   newCount: number;
   /** When the newest of them was received. */
   newestReceivedAt: string;
-  /** For a line of one email: that email's details. Null for a line of several. */
-  email: EmailDetailsView | null;
+  /** How many of them are left out. Equal to `count`: the whole line is left out. */
+  leftOutCount: number;
+  /** The line's subject is a left-out subject: later mail with it is left out too. */
+  subjectLeftOut: boolean;
+  /** For a line of one email: that email's ID and details. Null for a line of several. */
+  email: ({ id: string } & EmailDetailsView) | null;
 };
 
 /** What a row shows of one email, beside its subject and its time. */
@@ -115,6 +143,8 @@ export type GroupEmailView = {
   receivedAt: string;
   /** Added by the job's newest search. */
   isNew: boolean;
+  /** HR left it out, or it was saved left out because of its subject. */
+  leftOut: boolean;
 } & EmailDetailsView;
 
 export type GroupEmailsView = {
@@ -179,6 +209,13 @@ export type JobEmailsView = {
   run: MailSearchRunView | null;
   /** How many emails the job has listed, from every search so far. */
   total: number;
+  /** How many of them are left out. The rest will be read. */
+  leftOut: number;
+  /**
+   * How many emails the newest search saved already left out, because their
+   * subject is one HR left out. The page says so in one sentence.
+   */
+  leftOutBySubject: number;
 };
 
 const UNFINISHED = new Set(["waiting", "running"]);
@@ -201,7 +238,7 @@ function toView(
   job: JobRow,
   connection: MailboxConnectionRow | null,
   run: WorkRunRow | null,
-  total: number,
+  counts: { total: number; leftOut: number; leftOutBySubject: number },
 ): JobEmailsView {
   const now = new Date();
   let state: MailboxStateView = "not_connected";
@@ -219,7 +256,9 @@ function toView(
       maxEmails: MAIL_SEARCH_MAX_PAGES * MAIL_SEARCH_PAGE_SIZE,
     },
     run: run ? toRunView(run, now.getTime()) : null,
-    total,
+    total: counts.total,
+    leftOut: counts.leftOut,
+    leftOutBySubject: counts.leftOutBySubject,
   };
 }
 
@@ -267,14 +306,19 @@ function toLineView(mailboxAddress: string | null, row: JobEmailGroupRow): Email
     count: row.email_count,
     newCount: row.new_count,
     newestReceivedAt: row.newest_received_at,
+    leftOutCount: row.left_out_count,
+    subjectLeftOut: row.subject_left_out,
     email:
-      row.only_sender === null || row.only_message_id === null
+      row.only_sender === null || row.only_message_id === null || row.only_email_id === null
         ? null
-        : toDetails(mailboxAddress, {
-            sender: row.only_sender,
-            messageId: row.only_message_id,
-            fileNames: row.only_file_names ?? [],
-          }),
+        : {
+            id: row.only_email_id,
+            ...toDetails(mailboxAddress, {
+              sender: row.only_sender,
+              messageId: row.only_message_id,
+              fileNames: row.only_file_names ?? [],
+            }),
+          },
   };
 }
 
@@ -284,6 +328,7 @@ function toGroupEmailView(mailboxAddress: string | null, row: JobEmailInGroupRow
     subject: row.email_subject,
     receivedAt: row.email_received_at,
     isNew: row.is_new,
+    leftOut: row.email_left_out,
     ...toDetails(mailboxAddress, {
       sender: row.email_sender,
       messageId: row.email_message_id,
@@ -574,14 +619,86 @@ export class JobEmailService {
     };
   }
 
+  /**
+   * Leaves emails out of a job's list, or puts them back: one email, or the
+   * emails of one line. It is the action behind the buttons at the end of
+   * every row of the list.
+   *
+   * Every listed email is in from the start, and HR leaves out what does not
+   * belong. The choice is a mark on the email's row and deletes nothing. The
+   * product never fetches a left-out email, reads its file or sends anything
+   * of it to the AI.
+   *
+   * The job must be open, as for a search: on a draft the step is locked on
+   * the screen, and the API says the same. Every user of the company may do
+   * it. `userId` is kept on the row: who left an applicant's email out is a
+   * question a company will ask.
+   *
+   * What a click on a line does while a word is in the search box, and when
+   * a line's subject is remembered for later mail, is one rule that lives in
+   * the database function; see `JobEmailRepository.setGroupLeftOut`. It is
+   * there because the marking and the remembering must be one step.
+   */
+  async setLeftOut(
+    tenantId: string,
+    userId: string,
+    jobId: string,
+    request: LeaveOutRequest,
+    leftOut: boolean,
+  ): Promise<LeaveOutView> {
+    if (!z.uuid().safeParse(jobId).success) throw jobNotFound();
+
+    const job = await this.jobs.findById(tenantId, jobId);
+    if (!job) throw jobNotFound();
+    if (job.status !== "open") {
+      throw new ConflictError(
+        "This job is not open. Confirm its requirements first.",
+        "job_not_open",
+      );
+    }
+
+    const answer =
+      "emailId" in request
+        ? await this.jobEmails.setEmailLeftOut(tenantId, jobId, userId, request.emailId, leftOut)
+        : await this.jobEmails.setGroupLeftOut(
+            tenantId,
+            jobId,
+            userId,
+            request.key,
+            searchWord(request.search),
+            leftOut,
+          );
+
+    // The job was there a moment ago. It can only be gone if it was removed
+    // in between, which nothing can do today.
+    if (answer.result === "job_not_found") throw jobNotFound();
+    if (answer.result === "email_not_found") {
+      throw new NotFoundError("This email is not in the job's list.", "email_not_found");
+    }
+    return {
+      changed: answer.changed,
+      subjectLeftOut: answer.subjectLeftOut,
+      total: answer.total,
+      leftOut: answer.leftOut,
+    };
+  }
+
   /** Reads what the page shows for a job that is known to be the company's. */
   private async view(tenantId: string, job: JobRow): Promise<JobEmailsView> {
     // Asked side by side: the three do not depend on each other.
-    const [connection, run, total] = await Promise.all([
+    const [connection, run, counts] = await Promise.all([
       this.connections.find(tenantId),
       this.workRuns.findNewestForJob(tenantId, job.id, "mail_search"),
-      this.jobEmails.countForJob(tenantId, job.id),
+      this.jobEmails.counts(tenantId, job.id),
     ]);
-    return toView(job, connection, run, total);
+
+    // Only a job with left-out emails can have some that the newest search
+    // left out by their subject, so most answers need no further question.
+    const leftOutBySubject =
+      run && counts.leftOut > 0
+        ? await this.jobEmails.countLeftOutBySubjectSince(tenantId, job.id, run.created_at)
+        : 0;
+
+    return toView(job, connection, run, { ...counts, leftOutBySubject });
   }
 }

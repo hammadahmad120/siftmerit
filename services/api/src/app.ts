@@ -103,7 +103,7 @@ export function createApp(env: Env, logger: Logger) {
     createJobsRoutes({
       requireUser,
       requireTenant,
-      jobsController: createJobsController(new JobService(jobRepository)),
+      jobsController: createJobsController(new JobService(jobRepository, jobEmailRepository)),
     }),
   );
   v1.use(

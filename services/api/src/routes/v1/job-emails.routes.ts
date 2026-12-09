@@ -9,6 +9,8 @@ export function createJobEmailsRoutes(deps: {
     startSearch: RequestHandler;
     listLines: RequestHandler;
     listGroupEmails: RequestHandler;
+    leaveOut: RequestHandler;
+    putBack: RequestHandler;
   };
 }) {
   const router = Router();
@@ -39,6 +41,18 @@ export function createJobEmailsRoutes(deps: {
     deps.requireUser,
     deps.requireTenant,
     deps.jobEmailsController.listGroupEmails,
+  );
+  router.post(
+    "/jobs/:jobId/emails/leave-out",
+    deps.requireUser,
+    deps.requireTenant,
+    deps.jobEmailsController.leaveOut,
+  );
+  router.post(
+    "/jobs/:jobId/emails/put-back",
+    deps.requireUser,
+    deps.requireTenant,
+    deps.jobEmailsController.putBack,
   );
 
   return router;
