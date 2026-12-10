@@ -71,8 +71,12 @@ export type CvReadingDeps = {
 
 /** How the fetch of one email ended. */
 export type FetchEmailResult =
-  /** The text of its files is saved. `files` were kept, `withText` of them have text. */
-  | { outcome: "fetched"; files: number; withText: number }
+  /**
+   * The text of its files is saved. `files` were kept, `withText` of them
+   * have text. `downloaded` is every file of the email that the mail reader
+   * downloaded, a picture in a signature too: what the call cost at Gmail.
+   */
+  | { outcome: "fetched"; files: number; withText: number; downloaded: number }
   /** The email is no longer in the mailbox. Saved as its result; nothing to try again. */
   | { outcome: "not_in_mailbox" }
   /**
@@ -157,6 +161,10 @@ export function filesToKeep(email: FetchedEmail, brokenIsFinal: boolean): NewJob
  *
  * `tenantId` must come from a checked work item, never from a request.
  * `lastTry` says that the item has no try left after this one.
+ *
+ * `beforeMailCall` is run at the last moment before the mailbox is asked,
+ * after every look that can end the work without a call. The work item uses
+ * it to ask the speed guard for room. What it throws is passed on untouched.
  */
 export async function fetchJobEmail(
   deps: CvReadingDeps,
@@ -167,6 +175,7 @@ export async function fetchJobEmail(
     workRunId: string;
     traceId: string;
     lastTry: boolean;
+    beforeMailCall?: () => Promise<void>;
   },
 ): Promise<FetchEmailResult> {
   const { tenantId, jobId, emailId, workRunId, traceId, lastTry } = input;
@@ -199,6 +208,8 @@ export async function fetchJobEmail(
   // The email's ID exists only in the mailbox the job's list came from.
   const mailboxAddress = job.mailbox_address ?? connection.email_address;
   if (!sameMailboxAddress(mailboxAddress, connection.email_address)) return stop("mailbox_differs");
+
+  await input.beforeMailCall?.();
 
   let fetched: FetchedEmail;
   try {
@@ -240,5 +251,6 @@ export async function fetchJobEmail(
     outcome: "fetched",
     files: files.length,
     withText: files.filter((file) => file.text !== null).length,
+    downloaded: fetched.attachments.length,
   };
 }

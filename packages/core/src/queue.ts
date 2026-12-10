@@ -19,7 +19,7 @@
 // Redis and its fields are written to the logs. The text stays in Postgres,
 // and the handler reads it by ID.
 
-import { Queue, UnrecoverableError, Worker, type Job } from "bullmq";
+import { DelayedError, Queue, UnrecoverableError, Worker, type Job } from "bullmq";
 import { z } from "zod";
 import type { Logger } from "./logger.js";
 
@@ -226,7 +226,7 @@ export const MAIL_SEARCH_QUEUE_NAME = "mail-search";
 
 /**
  * What a mail search work item carries: one page of one search. mailsift
- * gives a list in pages of at most 100 emails, and one search is one run
+ * gives a list in pages, we ask for 50 emails a page, and one search is one run
  * made of one item per page. The item of a page saves its emails and then
  * queues the item of the next page, so companies take turns after every page
  * and a retry repeats one page, not the whole search.
@@ -309,7 +309,7 @@ export class MailSearchQueue extends WorkQueue<MailSearchWorkItem> {
  */
 export function createMailSearchWorker(
   redisUrl: string,
-  run: (item: QueuedMailSearchWorkItem) => Promise<void>,
+  run: (item: QueuedMailSearchWorkItem, token: string | undefined) => Promise<void>,
 ): Worker<MailSearchWorkItem, void, string> {
   return new Worker<MailSearchWorkItem, void, string>(MAIL_SEARCH_QUEUE_NAME, run, {
     connection: { url: redisUrl },
@@ -414,7 +414,7 @@ export class CvReadingQueue extends WorkQueue<CvReadingWorkItem> {
  */
 export function createCvReadingWorker(
   redisUrl: string,
-  run: (item: QueuedCvReadingWorkItem) => Promise<void>,
+  run: (item: QueuedCvReadingWorkItem, token: string | undefined) => Promise<void>,
 ): Worker<CvReadingWorkItem, void, string> {
   return new Worker<CvReadingWorkItem, void, string>(CV_READING_QUEUE_NAME, run, {
     connection: { url: redisUrl },
@@ -432,6 +432,37 @@ export function createCvReadingWorker(
  * error, passed on under a name that says what it is for.
  */
 export { UnrecoverableError as NoMoreTriesError };
+
+/**
+ * Thrown by `putAside`, and by nothing else. It tells the queue that the
+ * item was not failed and not finished: it was put aside, and comes back
+ * after its wait. It is BullMQ's own error under a name that says what it
+ * is for. A handler that catches errors must let this one through.
+ */
+export { DelayedError as PutAsideError };
+
+/**
+ * Puts a running item aside for `waitMs` and ends this run of it. The item
+ * comes back by itself after the wait and is run again from the start.
+ *
+ * It is for an item that cannot do its work at this moment through no fault
+ * of its own, such as a mailbox whose allowance for the minute is used up.
+ * Being put aside is not a try: the item keeps all the tries it has left,
+ * however often it is put aside (tried on 2026-12-10), and it holds no place
+ * among the items a worker runs side by side while it waits.
+ *
+ * `token` is the second thing the queue hands a handler: the proof that
+ * this worker holds the item. It never returns: it throws a `PutAsideError`,
+ * which the handler must pass on to the queue.
+ */
+export async function putAside(
+  item: Pick<Job, "moveToDelayed">,
+  token: string | undefined,
+  waitMs: number,
+): Promise<never> {
+  await item.moveToDelayed(Date.now() + waitMs, token);
+  throw new DelayedError();
+}
 
 /**
  * Whether a failed item will not be tried again. The worker's "failed" event

@@ -47,6 +47,15 @@ export type {
   MailSearchPage,
 } from "./mailbox/mailsift-client.js";
 export type { MailCallContext } from "./mailbox/pass.js";
+export {
+  createMailSpeedGuard,
+  GMAIL_UNITS_PER_MINUTE,
+  MAIL_UNITS_BUDGET,
+  MAIL_UNITS_FETCH_EMAIL,
+  mailUnitsForEmail,
+  mailUnitsForSearchPage,
+} from "./mailbox/mail-speed.js";
+export type { MailRoom, MailSpeedGuard } from "./mailbox/mail-speed.js";
 export { GOOGLE_TOKEN_URL, mailboxEnvShape } from "./mailbox/settings.js";
 export type { MailboxEnv } from "./mailbox/settings.js";
 export {
@@ -155,6 +164,8 @@ export {
   MailSearchQueue,
   mailSearchWorkItemSchema,
   NoMoreTriesError,
+  putAside,
+  PutAsideError,
   QueueUnavailableError,
   REQUIREMENTS_AT_A_TIME,
   REQUIREMENTS_QUEUE_NAME,

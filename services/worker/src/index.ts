@@ -5,6 +5,7 @@ import {
   createCvReadingWorker,
   createLogger,
   createMailSearchWorker,
+  createMailSpeedGuard,
   createQueueTroubleLogger,
   createRequirementsWorker,
   createSecretClient,
@@ -153,7 +154,15 @@ function start() {
 
   // What reading an email needs: the job and the email it reads, the round
   // it belongs to, and the same mailboxes.
-  const reading = { jobs, jobEmails, connections, mailboxes, workRuns, logger };
+  //
+  // And the speed guard: a counter in Redis that keeps the reading of one
+  // company's mailbox under Gmail's allowance for a minute. The search and
+  // the reading both ask it before a mail call, so they share one count.
+  const speed = createMailSpeedGuard({
+    redisUrl: env.REDIS_URL,
+    onTrouble: createQueueTroubleLogger(logger),
+  });
+  const reading = { jobs, jobEmails, connections, mailboxes, workRuns, logger, speed };
 
   // The adding side of the mail search queue. The worker needs it too: the
   // item of one page queues the item of the next. When Redis is away, adding
@@ -166,11 +175,11 @@ function start() {
   const requirementsListener = createRequirementsWorker(env.REDIS_URL, (item) =>
     runRequirementsWorkItem(item, { logger, workRuns, draft }),
   );
-  const mailSearchListener = createMailSearchWorker(env.REDIS_URL, (item) =>
-    runMailSearchWorkItem(item, { logger, workRuns, queue: mailSearchQueue, search }),
+  const mailSearchListener = createMailSearchWorker(env.REDIS_URL, (item, token) =>
+    runMailSearchWorkItem(item, token, { logger, workRuns, queue: mailSearchQueue, search, speed }),
   );
-  const cvReadingListener = createCvReadingWorker(env.REDIS_URL, (item) =>
-    runCvReadingWorkItem(item, reading),
+  const cvReadingListener = createCvReadingWorker(env.REDIS_URL, (item, token) =>
+    runCvReadingWorkItem(item, token, reading),
   );
 
   watch(
@@ -239,6 +248,7 @@ function start() {
       // Only when no item is running any more: a page that is finishing may
       // still queue its next page.
       .then(() => mailSearchQueue.close())
+      .then(() => speed.close())
       .then(() => {
         logger.info("Worker stopped");
         process.exit(0);

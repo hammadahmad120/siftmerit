@@ -1,15 +1,20 @@
 import {
   MAIL_SEARCH_MAX_PAGES,
   MAIL_SEARCH_QUEUE_NAME,
+  MAIL_SEARCH_PAGE_SIZE,
   MailboxError,
   mailSearchWorkItemSchema,
+  mailUnitsForSearchPage,
   NoMoreTriesError,
+  putAside,
+  PutAsideError,
   QueueUnavailableError,
   searchMailPage,
   type Logger,
   type MailSearchDeps,
   type MailSearchPageResult,
   type MailSearchQueue,
+  type MailSpeedGuard,
   type QueuedMailSearchWorkItem,
   type WorkRunError,
   type WorkRunRepository,
@@ -70,17 +75,27 @@ function wordFor(outcome: Exclude<MailSearchPageResult["outcome"], "listed">): W
  * run that is already done or failed is left alone and nothing is read.
  *
  * When this function throws, the queue counts the try as failed and plans
- * the next one, unless the error is a `NoMoreTriesError`. It returns normally
- * when the page reached its end, also when that end stops the search (no
- * mailbox, another mailbox, a job that is not open).
+ * the next one, unless the error is a `NoMoreTriesError` (no more tries) or
+ * a `PutAsideError` (not a try at all). It returns normally when the page
+ * reached its end, also when that end stops the search (no mailbox, another
+ * mailbox, a job that is not open).
+ *
+ * Before the mailbox is asked, the speed guard is asked for the units of a
+ * full page. When the mailbox's allowance for this minute is used up, for
+ * example by a round of CV reading, the item is put aside for some seconds
+ * and comes back; that is not a try. After the page, the count is put right
+ * for a page that held fewer emails. `token` is the queue's proof that this
+ * worker holds the item; putting it aside needs it.
  */
 export async function runMailSearchWorkItem(
   queued: QueuedMailSearchWorkItem,
+  token: string | undefined,
   deps: {
     logger: Logger;
     workRuns: WorkRunRepository;
     queue: Pick<MailSearchQueue, "addPage">;
     search: MailSearchDeps;
+    speed: Pick<MailSpeedGuard, "take" | "correct">;
   },
 ): Promise<void> {
   // An item comes from Redis, not from our own memory, so its shape is
@@ -116,6 +131,18 @@ export async function runMailSearchWorkItem(
   log.info("work item started", { queue: MAIL_SEARCH_QUEUE_NAME, page, attempt, allowed });
 
   try {
+    const fullPage = mailUnitsForSearchPage(MAIL_SEARCH_PAGE_SIZE);
+    const room = await deps.speed.take(tenantId, fullPage);
+    if (!room.ok) {
+      log.info("work item put aside: the mailbox's allowance for this minute is used", {
+        queue: MAIL_SEARCH_QUEUE_NAME,
+        page,
+        attempt,
+        waitMs: room.waitMs,
+      });
+      return await putAside(queued, token, room.waitMs);
+    }
+
     // The run's ID is the trace ID, so the lines of the mail client are
     // found by the same ID as the lines here.
     const result = await searchMailPage(deps.search, {
@@ -124,6 +151,12 @@ export async function runMailSearchWorkItem(
       traceId: workRunId,
       pageToken,
     });
+
+    // The page was counted as full. A page that asked the mailbox nothing,
+    // or held fewer emails, gives the rest back. A count that cannot be put
+    // right is not worth failing a saved page for.
+    const used = result.outcome === "listed" ? mailUnitsForSearchPage(result.found) : 0;
+    await deps.speed.correct(tenantId, room.at, used - fullPage).catch(() => undefined);
 
     if (result.outcome !== "listed") {
       const word = wordFor(result.outcome);
@@ -178,6 +211,9 @@ export async function runMailSearchWorkItem(
       ...counts,
     });
   } catch (error) {
+    // Put aside: not a failure and not a try. The queue brings the item back.
+    if (error instanceof PutAsideError) throw error;
+
     // The row is updated here, before the error is handed to the queue, so
     // the row is right before the queue plans the next try.
     const plan = planFor(error);

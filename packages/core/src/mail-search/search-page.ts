@@ -6,7 +6,7 @@
 // light details are taken: the subject, the sender and when the email
 // arrived. No email text and no file.
 //
-// mailsift answers in pages of at most 100 emails, newest first. This file
+// mailsift answers in pages, newest first, and we ask for 50 emails a page. This file
 // does one page: ask, tidy, save. The work item around it (the worker's
 // handler) keeps the run's row in step and queues the next page.
 
@@ -32,8 +32,13 @@ import type { ListedEmail, MailSearch } from "../mailbox/mailsift-client.js";
 import { cleanSubject } from "./clean-subject.js";
 import { cvFileKind } from "./cv-files.js";
 
-/** Emails per page. It is also the most mailsift gives in one answer. */
-export const MAIL_SEARCH_PAGE_SIZE = 100;
+/**
+ * Emails per page. mailsift would give up to 100, but it reads every email
+ * of a page at Gmail to build the list, and a page of 100 costs about as
+ * much as a mailbox's whole allowance for one minute. A page of 50 is about
+ * half of it, so the speed guard (`mail-speed.ts`) can fit a page in.
+ */
+export const MAIL_SEARCH_PAGE_SIZE = 50;
 
 /**
  * The most pages one search walks: 1,000 emails. A guard against a wrong
@@ -41,7 +46,7 @@ export const MAIL_SEARCH_PAGE_SIZE = 100;
  * normal job never reaches. The number equals the job budget, the most CVs
  * the product reads for one job. A starting value.
  */
-export const MAIL_SEARCH_MAX_PAGES = 10;
+export const MAIL_SEARCH_MAX_PAGES = 20;
 
 /**
  * The furthest back a search asks, in days from today. mailsift refuses a

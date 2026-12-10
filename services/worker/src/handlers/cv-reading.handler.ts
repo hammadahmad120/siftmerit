@@ -3,10 +3,15 @@ import {
   CV_READING_QUEUE_NAME,
   cvReadingWorkItemSchema,
   fetchJobEmail,
+  MAIL_UNITS_FETCH_EMAIL,
   MailboxError,
+  mailUnitsForEmail,
   NoMoreTriesError,
+  putAside,
+  PutAsideError,
   type CvReadingDeps,
   type EmailReadingError,
+  type MailSpeedGuard,
   type QueuedCvReadingWorkItem,
   type WorkRunRepository,
 } from "@siftmerit/core";
@@ -35,11 +40,13 @@ function planFor(error: unknown): { tryAgain: boolean; word: EmailReadingError }
 }
 
 /**
- * What the handler works with: everything `fetchJobEmail` needs, and one
- * more function of the rounds' table, to mark a round as moving.
+ * What the handler works with: everything `fetchJobEmail` needs, one more
+ * function of the rounds' table, to mark a round as moving, and the speed
+ * guard of the companies' mailboxes.
  */
 export type CvReadingHandlerDeps = CvReadingDeps & {
   workRuns: Pick<WorkRunRepository, "markItemRunning" | "markDone" | "markFailed">;
+  speed: Pick<MailSpeedGuard, "take" | "correct">;
 };
 
 /**
@@ -60,6 +67,14 @@ export type CvReadingHandlerDeps = CvReadingDeps & {
  * - The try failed and another one follows after a wait.
  * - The last try failed: the email is marked `failed` with a short word. The
  *   other emails of the round are not touched.
+ * - The mailbox's allowance for this minute is used up: the item is put
+ *   aside for some seconds and comes back. That is not a try, and nothing
+ *   of the email changes.
+ *
+ * The speed guard is asked at the last moment before the mailbox is, so an
+ * email that needs no call (HR left it out) takes nothing from the
+ * allowance. A fetch is counted for two files before the call, and the
+ * count is put right after it, when the real number is known.
  *
  * After every end that leaves this email no longer queued, the item looks
  * whether any email of the round is still queued, and closes the round when
@@ -69,10 +84,15 @@ export type CvReadingHandlerDeps = CvReadingDeps & {
  * while the email is still queued for this round.
  *
  * When this function throws, the queue counts the try as failed and plans
- * the next one, unless the error is a `NoMoreTriesError`.
+ * the next one, unless the error is a `NoMoreTriesError` (no more tries) or
+ * a `PutAsideError` (not a try at all).
+ *
+ * `token` is the queue's proof that this worker holds the item; putting the
+ * item aside needs it.
  */
 export async function runCvReadingWorkItem(
   queued: QueuedCvReadingWorkItem,
+  token: string | undefined,
   reading: CvReadingHandlerDeps,
 ): Promise<void> {
   // An item comes from Redis, not from our own memory, so its shape is
@@ -116,6 +136,9 @@ export async function runCvReadingWorkItem(
   const startedAt = Date.now();
   log.info("work item started", { queue, attempt, allowed });
 
+  // The line of the speed guard this item's mail call was counted on.
+  let countedAt: number | null = null;
+
   try {
     // The round's ID is the trace ID, so the lines of the mail client are
     // found by the same ID as the lines here.
@@ -126,8 +149,29 @@ export async function runCvReadingWorkItem(
       workRunId,
       traceId: workRunId,
       lastTry: attempt >= allowed,
+      beforeMailCall: async () => {
+        const room = await reading.speed.take(tenantId, MAIL_UNITS_FETCH_EMAIL);
+        if (room.ok) {
+          countedAt = room.at;
+          return;
+        }
+        log.info("work item put aside: the mailbox's allowance for this minute is used", {
+          queue,
+          attempt,
+          waitMs: room.waitMs,
+        });
+        await putAside(queued, token, room.waitMs);
+      },
     });
     const durationMs = Date.now() - startedAt;
+
+    if (result.outcome === "fetched" && countedAt !== null) {
+      // The call was counted for two files. Now the real number is known.
+      // A count that cannot be put right is not worth failing a saved email for.
+      await reading.speed
+        .correct(tenantId, countedAt, mailUnitsForEmail(result.downloaded) - MAIL_UNITS_FETCH_EMAIL)
+        .catch(() => undefined);
+    }
 
     if (result.outcome === "round_stopped") {
       log.warn("work item ended and stopped its round", {
@@ -161,6 +205,9 @@ export async function runCvReadingWorkItem(
       roundDone,
     });
   } catch (error) {
+    // Put aside: not a failure and not a try. The queue brings the item back.
+    if (error instanceof PutAsideError) throw error;
+
     const plan = planFor(error);
     const final = !plan.tryAgain || attempt >= allowed;
 
