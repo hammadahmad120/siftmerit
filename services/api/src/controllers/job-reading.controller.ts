@@ -1,6 +1,7 @@
 import type { NextFunction, Request, Response } from "express";
 import { UnauthorizedError } from "../lib/errors.js";
 import {
+  couldNotReadQuerySchema,
   tryAgainRequestSchema,
   type JobReadingService,
   type StartReadingAnswer,
@@ -14,8 +15,10 @@ import { routeParam } from "./jobs.controller.js";
  * All need a signed-in user: `req.tenantId` is set by the two sign-in steps
  * that run before. The company is never read from the request.
  *
- * The answers hold counts and a round's state, never an email's subject,
- * sender or text. Log lines hold IDs and counts only.
+ * The answers hold counts and a round's state, never an email's subject or
+ * text. One address, the "could not be read" list, answers with senders and
+ * file names, as the job's email list does. Log lines hold IDs and counts
+ * only.
  */
 export function createJobReadingController(jobReadingService: JobReadingService) {
   /**
@@ -51,6 +54,32 @@ export function createJobReadingController(jobReadingService: JobReadingService)
 
         const reading = await jobReadingService.get(req.tenantId, routeParam(req.params.jobId));
         res.json({ reading });
+      } catch (error) {
+        next(error);
+      }
+    },
+
+    /**
+     * `GET /v1/jobs/:jobId/reading/could-not-read`: the job's emails that are
+     * in and could not be read, oldest first, 50 a call, each with its
+     * sender, its files' names, when it was received, a link that opens it
+     * in Gmail and the reason as a short word. `?offset=50` gives the next
+     * ones; the answer's `nextOffset` says whether there are any. It only
+     * reads. A job that is not the company's: 404.
+     */
+    couldNotRead: async (req: Request, res: Response, next: NextFunction) => {
+      try {
+        if (!req.tenantId) {
+          throw new UnauthorizedError();
+        }
+
+        const { offset } = couldNotReadQuerySchema.parse(req.query);
+        const list = await jobReadingService.listCouldNotRead(
+          req.tenantId,
+          routeParam(req.params.jobId),
+          offset,
+        );
+        res.json(list);
       } catch (error) {
         next(error);
       }

@@ -15,8 +15,8 @@
   },
   "expected": {
     "isCv": false,
-    "outcome": "dropped",
-    "skipReason": "newsletter"
+    "outcome": "not_a_cv",
+    "skipReason": "not_a_cv"
   },
-  "why": "A newsletter whose subject names the job and which carries a PDF, so the mail search lists it. The free checks must drop it, by its unsubscribe marks, before any AI call."
+  "why": "A newsletter whose subject names the job and which carries a PDF, so the mail search lists it. Its file can be read, so it passes the free check and reaches the AI, which must answer \"not a CV\". No code looks at its unsubscribe marks (decided in task 27)."
 }

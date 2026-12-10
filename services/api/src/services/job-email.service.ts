@@ -6,8 +6,6 @@ import {
   mailSearchStart,
   QueueUnavailableError,
   sameMailboxAddress,
-  senderAddress,
-  senderName,
   WorkRunAlreadyActiveError,
   type JobEmailGroupRow,
   type JobEmailInGroupRow,
@@ -21,6 +19,7 @@ import {
   type WorkRunRow,
 } from "@siftmerit/core";
 import { z } from "zod";
+import { toEmailDetails, type EmailDetailsView } from "../lib/email-details.js";
 import {
   ConflictError,
   NotFoundError,
@@ -116,18 +115,6 @@ export type EmailLineView = {
   subjectLeftOut: boolean;
   /** For a line of one email: that email's ID and details. Null for a line of several. */
   email: ({ id: string } & EmailDetailsView) | null;
-};
-
-/** What a row shows of one email, beside its subject and its time. */
-export type EmailDetailsView = {
-  /** The sender's name, or the address when there is no name. */
-  senderName: string;
-  /** The sender's address, or null when the name is all there is, or the address is the name. */
-  senderAddress: string | null;
-  /** The names of the email's PDF and Word files. */
-  fileNames: string[];
-  /** Opens the email in Gmail, in the mailbox the job's list came from. Null when it cannot be made. */
-  link: string | null;
 };
 
 export type EmailLinesView = {
@@ -266,39 +253,6 @@ function jobNotFound(): NotFoundError {
   return new NotFoundError("This job does not exist.", "job_not_found");
 }
 
-/**
- * The address that opens one email in Gmail, or null when it cannot be made.
- *
- * `authuser` names the mailbox, so the email opens in the right account also
- * when HR's browser is signed in to several Google accounts. `#all` looks in
- * every folder. HR must be signed in to that mailbox in the browser; our own
- * access to the mailbox plays no part in it.
- *
- * Nothing is stored for it: it is put together from the mailbox the job's
- * list came from and the email's ID.
- */
-function gmailLink(mailboxAddress: string | null, messageId: string): string | null {
-  // Gmail's IDs are letters and digits. Anything else is not put into an address.
-  if (mailboxAddress === null || !/^[A-Za-z0-9_-]+$/.test(messageId)) return null;
-  return `https://mail.google.com/mail/?authuser=${encodeURIComponent(mailboxAddress)}#all/${messageId}`;
-}
-
-/** What a row shows of one email, from the sender, the files and the ID as they are saved. */
-function toDetails(
-  mailboxAddress: string | null,
-  email: { sender: string; messageId: string; fileNames: string[] },
-): EmailDetailsView {
-  const name = senderName(email.sender);
-  const address = senderAddress(email.sender);
-  return {
-    // No name: the address stands in its place, and is not shown a second time.
-    senderName: name ?? address ?? email.sender.replace(/[<>]/g, "").trim(),
-    senderAddress: name === null ? null : address,
-    fileNames: email.fileNames,
-    link: gmailLink(mailboxAddress, email.messageId),
-  };
-}
-
 function toLineView(mailboxAddress: string | null, row: JobEmailGroupRow): EmailLineView {
   return {
     key: row.group_key,
@@ -313,7 +267,7 @@ function toLineView(mailboxAddress: string | null, row: JobEmailGroupRow): Email
         ? null
         : {
             id: row.only_email_id,
-            ...toDetails(mailboxAddress, {
+            ...toEmailDetails(mailboxAddress, {
               sender: row.only_sender,
               messageId: row.only_message_id,
               fileNames: row.only_file_names ?? [],
@@ -329,7 +283,7 @@ function toGroupEmailView(mailboxAddress: string | null, row: JobEmailInGroupRow
     receivedAt: row.email_received_at,
     isNew: row.is_new,
     leftOut: row.email_left_out,
-    ...toDetails(mailboxAddress, {
+    ...toEmailDetails(mailboxAddress, {
       sender: row.email_sender,
       messageId: row.email_message_id,
       fileNames: row.email_file_names,

@@ -6,6 +6,7 @@ export function createJobReadingRoutes(deps: {
   requireTenant: RequestHandler;
   jobReadingController: {
     get: RequestHandler;
+    couldNotRead: RequestHandler;
     start: RequestHandler;
     tryAgain: RequestHandler;
   };
@@ -17,6 +18,12 @@ export function createJobReadingRoutes(deps: {
     deps.requireUser,
     deps.requireTenant,
     deps.jobReadingController.get,
+  );
+  router.get(
+    "/jobs/:jobId/reading/could-not-read",
+    deps.requireUser,
+    deps.requireTenant,
+    deps.jobReadingController.couldNotRead,
   );
   router.post(
     "/jobs/:jobId/reading/start",

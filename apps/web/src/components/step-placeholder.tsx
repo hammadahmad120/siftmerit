@@ -18,18 +18,21 @@ import { LINK_BUTTON_CLASSES } from "@/lib/styles";
  *
  * The task that builds a step replaces this with the step's real content.
  *
- * A step that is built in part hands in two things for when it is open:
- * `openText`, which says what works already, and `bar`, the note and the
- * action of the bar at the bottom. A locked step shows neither.
+ * A step that is built in part hands in three things for when it is open:
+ * `openText`, which says what works already; `bar`, the note and the action
+ * of the bar at the bottom; and `children`, the pieces of the step's real
+ * page that exist already, shown under the text. A locked step shows none.
  */
 export function StepPlaceholder({
   step,
   openText,
   bar,
+  children,
 }: {
   step: StepKey;
   openText?: string;
   bar?: { note?: ReactNode; action?: StepAction };
+  children?: ReactNode;
 }) {
   const { job } = useJob();
   const details = JOB_STEPS.find((item) => item.key === step);
@@ -69,6 +72,8 @@ export function StepPlaceholder({
           </p>
         )}
       </div>
+
+      {locked ? null : children}
 
       <StepBar step={step} note={locked ? undefined : bar?.note} action={locked ? undefined : bar?.action} />
     </div>

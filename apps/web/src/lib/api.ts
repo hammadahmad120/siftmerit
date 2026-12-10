@@ -608,6 +608,39 @@ export type JobReading = {
   roundSize: number;
 };
 
+/**
+ * Why an email could not be read, as a short fixed word.
+ *
+ *   no_text  no text in its file, such as a scanned page
+ *   broken   its file could not be opened
+ *   too_big  its file is over 10 MB
+ *   no_file  it has no PDF and no Word file
+ */
+export type CouldNotReadReason = "no_text" | "broken" | "too_big" | "no_file";
+
+/** One email of a job's "could not be read" list. */
+export type NotReadEmail = {
+  id: string;
+  receivedAt: string;
+  reason: CouldNotReadReason;
+} & EmailDetails;
+
+export type NotReadEmails = {
+  emails: NotReadEmail[];
+  /** Hand it back to get the next emails. Null when these were the last. */
+  nextOffset: number | null;
+};
+
+/**
+ * A job's emails that are in and could not be read, oldest first, 50 a
+ * call. `offset` is how many the page shows already. It only reads.
+ */
+export function listCouldNotRead(jobId: string, offset: number): Promise<NotReadEmails> {
+  return apiFetch<NotReadEmails>(
+    `/v1/jobs/${encodeURIComponent(jobId)}/reading/could-not-read?offset=${offset}`,
+  );
+}
+
 /** What a click on "Start reading" brought. `started: false` comes with the reason. */
 export type StartReadingAnswer =
   | { started: true; emails: number; reading: JobReading }

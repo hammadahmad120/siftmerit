@@ -106,6 +106,7 @@ export type {
   JobEmailGroupRow,
   JobEmailInGroupCursor,
   JobEmailInGroupRow,
+  JobEmailNotReadRow,
   LeaveOutResult,
   NewJobEmail,
   NewJobEmailFile,

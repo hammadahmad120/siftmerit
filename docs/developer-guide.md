@@ -217,6 +217,7 @@ A Next.js 16 app with React 19 and Tailwind 4, using the App Router and a `src` 
 - `src/components/job-list.tsx`, `job-form.tsx`, `subject-words-field.tsx`, `back-to-jobs.tsx`: the browser parts of the list and the form.
 - `src/components/job-frame.tsx`, `job-path.tsx`, `step-bar.tsx`, `job-landing.tsx`, `job-details.tsx`, `step-placeholder.tsx` and `src/lib/job-steps.ts`: a job's frame, the row of steps, the bar at the bottom, and the steps that need little (section 10).
 - `src/components/job-requirements.tsx`, `requirement-list.tsx`, `requirement-card.tsx`, `requirement-add.tsx`, `confirm-dialog.tsx` and `src/lib/use-ask-while.ts`: the requirements step (section 13).
+- `src/components/job-reading.tsx`, `reading-could-not-read.tsx` and `list-dialog.tsx`: the CV reading step as far as it is built, its first tile, and the popup that shows a list (section 17).
 - `src/components/job-applications.tsx`: the applications step: the mailbox search of a job (section 14), with the list of the emails found below it, `job-email-list.tsx` (sections 15 and 16).
 - `src/components/state-label.tsx`: the small coloured label with a dot that says how something stands ("Connected", "Searched"). The mailbox section and the applications step use it.
 - `src/app/(dashboard)/settings/page.tsx` and `settings/mailbox/callback/page.tsx`: the Settings page and the page Google sends the browser back to (section 7).
@@ -1506,7 +1507,7 @@ Three answers gained fields with it. `GET /v1/jobs/:jobId/emails`: `leftOut` and
 - **One click at a time.** While one is on its way the other buttons wait, and no group is opened. Two answers that cross could leave an older count on the page.
 - **The sentence above the list** says how many emails the newest search left out by their subject. A real applicant can write a subject HR left out, so this never happens without a word.
 - **The heading** says "Emails found · 23 · 2 left out".
-- **The bar** says "21 of 23 will be read · 2 left out". "Next" is off while a search runs and while no email is in, and the bar then says why.
+- **The bar** shows no count since 2026-12-10. "Next" is off while a search runs and while no email is in, and the bar then says why. The numbers stand in the heading of the list ("Emails found · 23 · 2 left out"). Before, the bar said "21 of 23 will be read · 2 left out", which read as "will be read again" once a round had run.
 - **No popup.** A wrong click is undone in the same spot.
 
 ### When CV reading opens
@@ -1527,14 +1528,14 @@ The frame around the steps knows the number as `job.emailsIn`. It gets it with t
 - **When the cleaning rule changes,** the remembered subjects must be cleaned again together with the rows (section 15).
 - **What "Leave out" does once reading has started** is in section 17: a midway email is undone, a finished one only hidden.
 
-## 17. CV reading: fetching the emails
+## 17. CV reading: fetching the emails, and the free check
 
-Step 3 of a job, as far as it is built (task 26). HR clicks "Start reading", and the product reads the emails that are in, 50 at a time, oldest first. Today "reading" is one step: fetch each email from the mailbox and save the text of its PDF and Word files. No AI reads anything yet, no candidate is made, and the step has no page of its own, only its button.
+Step 3 of a job, as far as it is built (tasks 26 and 27). HR clicks "Start reading", and the product reads the emails that are in, 50 at a time, oldest first. Today "reading" is two things in one step: fetch each email from the mailbox, look whether any of its PDF and Word files has text (the free check), and save the text. An email with no file that has text is finished as "could not be read". No AI reads anything yet, and no candidate is made. Of the step's page two pieces exist: its button with one line, and the tile "Could not be read".
 
 ### The idea
 
 - **One click, one round, one work item per email.** A round is a row in `work_runs` (kind `cv_reading`) and up to 50 items in the queue `cv-reading`. The worker runs 10 at a time.
-- **An item takes its email the whole way by itself.** Today that is "fetch and save the text"; tasks 27 to 33 add their steps to the same item (the free checks, masking, the AI call). Every step saves before the next one starts, so a second try goes on from the saved step. There is no "fetch all first, then read all", and no second queue.
+- **An item takes its email the whole way by itself.** Today that is "fetch, check and save the text"; tasks 28 to 33 add their steps to the same item (masking, the AI call). Every step saves before the next one starts, so a second try goes on from the saved step. There is no "fetch all first, then read all", and no second queue.
 - **The click asks nothing of Gmail.** The round is picked from our own list, `job_emails`, and every item fetches its own email. So the click answers at once, and no email text travels through the queue.
 - **Text only.** From an email the product keeps the text of its PDF and Word files, each file on its own row. It keeps no file and not the email's own message. HR opens the original through the "Gmail" link.
 - **A job reads one round at a time.**
@@ -1547,11 +1548,14 @@ A column on the email's own row, `job_emails.reading_status`:
 |---|---|---|
 | `waiting` | Not read yet. Every email starts here | The next round picks the oldest of these that are in |
 | `queued` | Picked by a round; its item is in the queue or running | Its item moves it on |
-| `fetched` | The text of its files is saved | Tasks 27 to 33 carry it on |
+| `fetched` | The text of its files is saved, and at least one file has text: it passed the free check | Tasks 28 to 33 carry it on |
 | `failed` | Its item failed on all three tries; `reading_error` says why in a fixed word | Not picked by a round again. HR tries it again |
 | `not_in_mailbox` | The email was gone from the mailbox when its item asked | Nothing: a result, not a failure |
+| `could_not_read` | It was fetched, and none of its PDF and Word files has text; `reading_error` says why in a fixed word (`no_text`, `broken`, `too_big`, `no_file`) | Nothing: a result, and final. HR opens the email in Gmail |
 
-**Midway** means queued, fetched or failed: work was started, and the product is not finished with the email. **Finished** means the product has its result, whatever it is; so far that is only `not_in_mailbox`, and later tasks add theirs (a candidate, not a CV, could not be read, skipped). The number HR will see, "Read 5 of 5", counts the finished emails. So after task 26 alone nothing counts as read yet, and the bar says "Fetched 22 of 22".
+**Midway** means queued, fetched or failed: work was started, and the product is not finished with the email. **Finished** means the product has its result, whatever it is: today `not_in_mailbox` and `could_not_read`, and later tasks add theirs (a candidate, not a CV, skipped). The number HR will see, "Read 5 of 5", counts the finished emails. Until the AI step exists an email that passed the check stops at `fetched`, so the bar says "Fetched 21 of 22 · 1 could not be read".
+
+`reading_error` holds the reason of both statuses that have one: why a failed email failed, and why a `could_not_read` email could not be read. The column kept its name.
 
 `reading_run_id` names the round that picked the email last. A waiting email has none.
 
@@ -1560,8 +1564,10 @@ A column on the email's own row, `job_emails.reading_status`:
 | What | Where | Its job |
 |---|---|---|
 | `job_emails` reading columns, `job_email_files`, `save_job_email_reading`, the two "Leave out" functions | `supabase/migrations/20261210120000_job_email_reading.sql` | The status, the table of texts, the one new function, and the undo in "Leave out" |
-| `JobEmailRepository` | `packages/core/src/job-emails.repository.ts` | `findOldest`, `markQueued`, `findForReading`, `saveReading`, `returnQueuedToWaiting`, `countQueuedInRound`, `readingCounts` |
-| `fetchJobEmail`, `filesToKeep` | `packages/core/src/cv-reading/fetch-email.ts` | One email: look whether it is still to be read, ask the mailbox, tidy, save |
+| `JobEmailRepository` | `packages/core/src/job-emails.repository.ts` | `findOldest`, `markQueued`, `findForReading`, `saveReading`, `returnQueuedToWaiting`, `countQueuedInRound`, `readingCounts`, `listCouldNotRead` |
+| The status `could_not_read`, the wider rule on `reading_error`, `save_job_email_reading` made anew | `supabase/migrations/20261210150000_job_email_could_not_read.sql` | Task 27: the database learns the new result. No table, no column, no change to the "Leave out" functions |
+| `fetchJobEmail`, `filesToKeep` | `packages/core/src/cv-reading/fetch-email.ts` | One email: look whether it is still to be read, ask the mailbox, tidy, check, save |
+| `checkEmailFiles`, `hasEnoughText`, `FILE_TEXT_MIN_CHARS` | `packages/core/src/cv-reading/free-check.ts` | The free check: "does any file have text", and from how many characters a text counts |
 | `closeReadingRoundIfDone`, `stopReadingRound`, the round's numbers | `packages/core/src/cv-reading/round.ts` | Ending a round |
 | `cvFileKind` | `packages/core/src/mail-search/cv-files.ts` | "This is a PDF or Word file", for the search and the reading |
 | `getEmail` | `packages/core/src/mailbox/mailsift-client.ts`, `company-mailboxes.ts` | One email with its files as text, through mailsift's `get_email` |
@@ -1570,6 +1576,9 @@ A column on the email's own row, `job_emails.reading_status`:
 | `runCvReadingWorkItem` | `services/worker/src/handlers/cv-reading.handler.ts` | One try of one email |
 | `JobReadingService`, controller, routes | `services/api/src/services/job-reading.service.ts` and beside it | The rules of a click |
 | `JobReadingStep` | `apps/web/src/components/job-reading.tsx` | The button, its line, the asking |
+| `ReadingCouldNotRead` | `apps/web/src/components/reading-could-not-read.tsx` | The tile "Could not be read" and the popup with its emails |
+| `ListDialog` | `apps/web/src/components/list-dialog.tsx` | A popup that shows something and has "Close"; the second kind beside `ConfirmDialog` |
+| `toEmailDetails`, `gmailLink` | `services/api/src/lib/email-details.ts` | What a row shows of one email, for the Applications list and the "could not be read" list alike |
 
 ### The addresses
 
@@ -1577,9 +1586,10 @@ A column on the email's own row, `job_emails.reading_status`:
 |---|---|
 | `GET /v1/jobs/:jobId/reading` | The counts of the emails that are in, by status, and the job's newest round: `running`, `stopped`, `done` or `failed` with a reason |
 | `POST /v1/jobs/:jobId/reading/start` | Starts a round of the oldest waiting emails. 202 when started. 200 with `started: false` and a reason when not: `round_running`, `round_stopped` or `nothing_to_read` |
-| `POST /v1/jobs/:jobId/reading/try-again` | The same for failed emails: the one named by `emailId`, or all. It has no button yet |
+| `POST /v1/jobs/:jobId/reading/try-again` | The same for failed emails: the one named by `emailId`, or all. It has no button yet. It does not take a `could_not_read` email: that result is final |
+| `GET /v1/jobs/:jobId/reading/could-not-read` | The job's emails that are in and could not be read, oldest first, 50 a call: sender, file names, the time received, a Gmail link and the reason word. `?offset=50` gives the next ones, and `nextOffset` in the answer says whether there are any. It only reads |
 
-All three answer with counts and a round's state, never an email's subject, sender or text. 409 when the job is not open, no mailbox is connected, its access has ended or it is another mailbox than the job's; 503 when the queue cannot be reached.
+The first three answer with counts and a round's state, never an email's subject, sender or text. The fourth answers with senders and file names, as the Applications list does. 409 when the job is not open, no mailbox is connected, its access has ended or it is another mailbox than the job's; 503 when the queue cannot be reached.
 
 ### The path of one click
 
@@ -1592,7 +1602,7 @@ All three answer with counts and a round's state, never an email's subject, send
 7. The worker takes an item and marks the round as moving (`markItemRunning`).
 8. `fetchJobEmail` reads the email's row. If it is not queued for this round any more, the item ends: nothing is asked of Gmail.
 9. It checks that the job is open and the connected mailbox is the job's. Then the item asks the speed guard for room, and steps aside when there is none.
-10. It asks mailsift for the email with its files as text, keeps the PDF and Word files, and calls `save_job_email_reading`: the files' rows and the status `fetched`, as one step.
+10. It asks mailsift for the email with its files as text and keeps the PDF and Word files. Then the free check looks at them: with at least one file that has text the status is `fetched`, with none it is `could_not_read` with a reason. `save_job_email_reading` saves the files' rows and that status as one step.
 11. The item looks whether any email of the round is still queued, and marks the round done when none is.
 12. The page asks `GET .../reading` every 3 seconds while the round runs.
 
@@ -1602,7 +1612,8 @@ Steps 3 to 6 are plain statements, not a database function. Yesterday's reason f
 
 | It finds | It does |
 |---|---|
-| The text of the files | Saves them; the email is `fetched` |
+| The text of the files, and at least one file has text | Saves them; the email is `fetched` |
+| Files, and none of them has text; or no PDF and no Word file at all | Saves the files' rows, each with its own reason; the email is `could_not_read` with the reason of its first file, or `no_file`. No second try, ever |
 | The email is gone from the mailbox (`not_found`) | Saves `not_in_mailbox`. No second try |
 | The mailbox cannot be read at all: disconnected, another mailbox, access ended (`reconnect_needed`), our own keys refused | Stops the round: its queued emails go back to waiting, none is failed, and the round is `failed` with the mailbox's word. The emails are not at fault |
 | The job is not open any more | Stops the round the same way, with `job_not_open` |
@@ -1619,14 +1630,31 @@ A failed email never fails the round. The other emails go on, and the round ends
 
 | mailsift says | The row gets |
 |---|---|
-| Text | The text, with the one character Postgres cannot store removed, and `text_cut` when mailsift cut it at 100,000 characters |
-| Only spaces and line breaks | No text, `no_text` |
+| Text of 200 characters or more, spaces and line breaks not counted | The text, with the one character Postgres cannot store removed, and `text_cut` when mailsift cut it at 100,000 characters |
+| Less text than that, or only spaces and line breaks | No text, `no_text`. The few words are not kept |
 | `NO_TEXT_LAYER`, a scanned page | No text, `no_text` |
 | `PARSE_FAILED`, on the last try | No text, `broken` |
 | `ATTACHMENT_UNSUPPORTED` and the file is over 10 MB | No text, `too_big` |
 | `ATTACHMENT_UNSUPPORTED` otherwise, a `.pdf` name on something that is no PDF | No text, `broken` |
 
-An email with no PDF or Word file is `fetched` with no row. What that means is task 27's to decide.
+An email with no PDF or Word file gets no row, and is `could_not_read` with the reason `no_file`.
+
+### The free check
+
+Task 27. One question, asked in code at the moment the files are about to be saved: **does at least one PDF or Word file of the email have text?**
+
+- **Yes:** the email is `fetched` and goes on. Its other files stay as rows with their reasons; which file is the CV is for task 29.
+- **No:** the email is `could_not_read`. The product is finished with it, and HR finds it under the tile on the CV reading step and opens it in Gmail.
+
+What it settles, each a decision of 2026-12-10 in `docs/decisions.md`:
+
+- **Nothing is dropped silently for its file.** Code cannot know whether a broken or scanned file came from a real applicant.
+- **A text counts from 200 characters** (`FILE_TEXT_MIN_CHARS`), spaces and line breaks not counted. Some scanner apps write a few words into a scanned page; such a file must not go to the AI as a CV. The shortest text of the test set has 376 such characters. A starting value.
+- **The email's reason is the reason of its first file.**
+- **"Could not read" is final.** No "Try again", and `try-again` does not take such an email.
+- **No duplicate check and no junk check by code.** Two emails with the same file both go on; a newsletter with a PDF goes on, and the AI's "is this a CV?" sorts it out (task 29). Duplicates are an open point for tasks 28 and 29.
+
+The check and the save are one step, so no email is saved as `fetched` without having passed it. An email that was fetched before task 27 keeps its status until it is fetched again.
 
 ### One function, and why only one
 
@@ -1639,7 +1667,9 @@ Everything else about a round is code. That costs one thing: a program that dies
 One rule, by how far the email got:
 
 - **A midway email is undone.** Its rows in `job_email_files` are deleted and it waits again, exactly like an email left out before any reading. Its item, if one is still on its way, finds it no longer queued and saves nothing. "Put back" makes it a waiting email, and the next round picks it.
-- **A finished email is only hidden.** Nothing of it is deleted, and "Put back" shows it again with the same result, at no cost.
+- **A finished email is only hidden.** Nothing of it is deleted, and "Put back" shows it again with the same result, at no cost. A `could_not_read` email keeps its status, its reason and its file rows. So the tile counts down when HR leaves such an email out, and up again on "Put back", with no new round.
+
+The two functions name the midway statuses (queued, fetched, failed) and treat every other status as finished. So a task that adds a finished result changes nothing in them; a task that adds a midway status must add it to both.
 
 The counts on the reading step are of the emails that are in, so a left-out email leaves them.
 
@@ -1658,19 +1688,29 @@ Gmail gives a mailbox 6,000 units a minute: listing costs 5, reading an email in
 
 A round of 50 one-file emails is 4,000 units and never waits. The next round started at once waits until the first one's lines are a minute old.
 
+### The tile and its popup
+
+Under the placeholder's text stands the first tile of the step's page, once the job has had a round: the number, "Could not be read", and the link "Open the emails" when the number is above 0. The number comes with the reading state the step asks for anyway. The emails are asked for only when the popup opens, 50 at a time, with "Show more" by position: the list is short, and it changes only when HR leaves one of its emails out.
+
+A row of the popup has two lines: the sender's name, the address, the date and the "Gmail" link; then the file's name and the reason as an amber label ("Scanned or no text", "File could not be opened", "Over 10 MB", "No PDF or Word file"), with the full sentence when the mouse rests on it. The popup only shows: no button in it changes anything. It is a `ListDialog`, the same `<dialog>` element as `ConfirmDialog`, with "Close" in place of a question.
+
+The rest of the user's picture of the page (the main card, the tiles "CVs read" and "Not a CV", a fourth tile) is added by the tasks that make each true.
+
 ### The button
 
 `JobReadingStep` keeps the placeholder's text and puts a button and one line into the bar. The button says "Start reading" the first time and "Read the next 12" after that. It is off while nothing waits or a round is unfinished. While a round runs the page asks for the state every 3 seconds, and that asking always ends: the round is done or failed; the API says it stopped; the page is left; the sign-in ended or the job is gone; or 10 minutes have passed, with a line that says to reload.
 
 ### Traps
 
-- **"Read" is not "fetched".** After task 26 an email ends at `fetched`, which is midway. The rule "a finished email is only hidden" has one case today, `not_in_mailbox`; the tasks that add a finished result must add it to the two "Leave out" functions' list of what is midway and what is not.
+- **"Read" is not "fetched".** An email that passed the free check ends at `fetched`, which is midway, until the AI step exists. The finished results today are `not_in_mailbox` and `could_not_read`.
+- **mailsift's "could not be read" can be a failed download.** It is believed only on the third try, about 15 seconds after the first. Since "could not read" is final, a good file whose download failed three times stays `could_not_read` with `broken`, and only a repair by hand in the database reads it again. It closes when mailsift tells the two apart (an open point before the pilot).
+- **A page that is open while a code file is saved can show "The API cannot be reached" with the button off.** In development the API restarts and the page reloads its code at the same moment; the step treats a failed first load as final. A reload of the page repairs it. The same holds in real use when the API is down at the moment the step is opened; a retry for it belongs to the task that builds the page.
 - **mailsift hides Gmail's "too fast".** Every 403 becomes "the pass is not valid", and a failed download becomes `PARSE_FAILED`. With the speed guard both are rare. Changing mailsift is an open point in `docs/decisions.md`.
 - **The message text of an email reaches mailsift's answer cut to one character** (`max_chars: 1`), because mailsift cannot leave it out. The check of the answer drops it.
 - **An item's ID holds its round.** BullMQ goes on knowing the ID of an item that failed, so under the email's ID alone a "Try again" would queue nothing (tried on 2026-12-10).
 - **The speed guard counts by company, not by mailbox address.** Two companies on one mailbox would each count alone. Not tried.
 - **A call that failed keeps its units.** The count errs to the safe side.
 - **The saved text has a line break at the end of every line of the page,** also inside a sentence. The proof-line check of task 33 must treat a line break like a space.
-- **`npm test` covers none of this.** The SQL file was checked with 94 checks on an in-memory Postgres (PGlite, not the version Supabase runs), the counter with 26 on the local Redis, and the handlers and the API's rules with 104 and 43 against stand-ins, all in a scratch folder.
+- **`npm test` covers none of this.** The SQL file of task 26 was checked with 94 checks on an in-memory Postgres (PGlite, not the version Supabase runs), the counter with 26 on the local Redis, and the handlers and the API's rules with 104 and 43 against stand-ins, all in a scratch folder. Task 27 the same way: 57 checks of its SQL file, 22 of the check inside the fetch and 15 of the list.
 - **The first round of the test job** fetched 22 emails in about 25 seconds: 21 at once, and one whose broken file was tried three times.
 

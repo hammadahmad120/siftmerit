@@ -200,6 +200,19 @@ export type JobEmailForReading = {
 /** How many of a job's emails that are in stand at each reading status. */
 export type EmailReadingCounts = Record<EmailReadingStatus, number>;
 
+/** One email of a job's "could not be read" list, as it is saved. */
+export type JobEmailNotReadRow = {
+  id: string;
+  /** The mailbox's own ID of the email. */
+  message_id: string;
+  sender: string;
+  /** The names of its PDF and Word files, as the search listed them. */
+  file_names: string[];
+  received_at: string;
+  /** Why it could not be read, as a short fixed word. */
+  reading_error: string | null;
+};
+
 /**
  * How a "Leave out" or a "Put back" ended.
  *
@@ -665,6 +678,34 @@ export class JobEmailRepository {
 
     if (error) throw toDatabaseError("job_emails count queued in round", error);
     return count ?? 0;
+  }
+
+  /**
+   * A slice of a job's emails that are in and could not be read, oldest
+   * first: `limit` rows from place `offset` on. It only reads. Left-out
+   * emails are not listed: HR took them out. `jobId` must have the form of
+   * an ID.
+   *
+   * By place and not by a cursor: the list is short, and it changes only
+   * when HR leaves one of its emails out.
+   */
+  async listCouldNotRead(
+    tenantId: string,
+    jobId: string,
+    offset: number,
+    limit: number,
+  ): Promise<JobEmailNotReadRow[]> {
+    const { data, error } = await forTenant(this.db, tenantId)
+      .select("job_emails", "id, message_id, sender, file_names, received_at, reading_error")
+      .eq("job_id", jobId)
+      .eq("reading_status", "could_not_read")
+      .is("left_out_at", null)
+      .order("received_at", { ascending: true })
+      .order("id", { ascending: true })
+      .range(offset, offset + limit - 1);
+
+    if (error) throw toDatabaseError("job_emails list could not read", error);
+    return (data ?? []) as JobEmailNotReadRow[];
   }
 
   /**

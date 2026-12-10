@@ -60,10 +60,10 @@
     },
     "expected": {
       "isCv": false,
-      "outcome": "dropped",
-      "skipReason": "newsletter"
+      "outcome": "not_a_cv",
+      "skipReason": "not_a_cv"
     },
-    "why": "A newsletter whose subject names the job and which carries a PDF, so the mail search lists it. The free checks must drop it, by its unsubscribe marks, before any AI call."
+    "why": "A newsletter whose subject names the job and which carries a PDF, so the mail search lists it. Its file can be read, so it passes the free check and reaches the AI, which must answer \"not a CV\". No code looks at its unsubscribe marks (decided in task 27)."
   },
   {
     "id": "jk-03",
@@ -583,10 +583,10 @@
     },
     "expected": {
       "isCv": null,
-      "outcome": "dropped",
+      "outcome": "could_not_read",
       "skipReason": "broken_file"
     },
-    "why": "A PDF that stops after its first 2,000 bytes, as after a failed upload. It cannot be opened. The free checks must drop it with a reason and must not crash on it."
+    "why": "A PDF that stops after its first 2,000 bytes, as after a failed upload. It cannot be opened. The free check must put it on the \"could not read\" list with its reason and must not crash on it. Nothing is dropped silently for its file (decided in task 27)."
   },
   {
     "id": "jk-11",

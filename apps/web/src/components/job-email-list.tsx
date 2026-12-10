@@ -641,8 +641,11 @@ function RowProblem({ at, actions }: { at: string; actions: Actions }) {
  * The email's files: a paperclip and the first name, and "+2" when there are
  * more. All names show when the mouse rests on it. With no file it keeps its
  * place empty, so the parts after it stay in line.
+ *
+ * Also used by the "could not be read" list of the CV reading step, so an
+ * email looks the same there.
  */
-function FileNames({ names, className = "" }: { names: string[]; className?: string }) {
+export function FileNames({ names, className = "" }: { names: string[]; className?: string }) {
   if (names.length === 0) return <span className={className} />;
   return (
     <span className={`flex min-w-0 items-center gap-1.5 ${className}`} title={names.join(", ")}>
@@ -666,8 +669,10 @@ function FileNames({ names, className = "" }: { names: string[]; className?: str
  * The facts at the end of a row: the "New" mark, when the email was
  * received, and the link that opens it in Gmail. A phone gets the day alone
  * and the link as a sign.
+ *
+ * Also used by the "could not be read" list of the CV reading step.
  */
-function RowEnd(props: { isNew: boolean; time: string; link: string | null }) {
+export function RowEnd(props: { isNew: boolean; time: string; link: string | null }) {
   return (
     <span className="flex shrink-0 items-center justify-end gap-2 text-sm text-brand-light-navy">
       {props.isNew ? <NewMark>New</NewMark> : null}

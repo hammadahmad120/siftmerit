@@ -9,6 +9,8 @@ import {
   WorkRunAlreadyActiveError,
   type CvReadingQueue,
   type EmailReadingCounts,
+  type JobEmailCouldNotRead,
+  type JobEmailNotReadRow,
   type JobEmailRepository,
   type JobRepository,
   type JobRow,
@@ -18,6 +20,7 @@ import {
   type WorkRunRow,
 } from "@siftmerit/core";
 import { z } from "zod";
+import { toEmailDetails, type EmailDetailsView } from "../lib/email-details.js";
 import { ConflictError, NotFoundError, ServiceUnavailableError } from "../lib/errors.js";
 
 /**
@@ -76,6 +79,61 @@ export type JobReadingView = {
   /** The most emails one round takes. */
   roundSize: number;
 };
+
+/** How many emails of the "could not be read" list one call gives. */
+export const COULD_NOT_READ_PAGE_SIZE = 50;
+
+/**
+ * Which slice of the "could not be read" list a caller asks for: `offset`
+ * is how many emails the page shows already. It comes from the address, as
+ * text.
+ */
+export const couldNotReadQuerySchema = z.object({
+  offset: z.coerce.number().int().min(0).max(100_000).default(0),
+});
+
+const COULD_NOT_READ_REASONS: readonly JobEmailCouldNotRead[] = [
+  "no_text",
+  "broken",
+  "too_big",
+  "no_file",
+];
+
+/** One email that could not be read, as the list shows it. */
+export type NotReadEmailView = {
+  id: string;
+  receivedAt: string;
+  /**
+   * Why, as a short fixed word; the page has the sentence for it.
+   *
+   *   no_text  no text in its file, such as a scanned page
+   *   broken   its file could not be opened
+   *   too_big  its file is over the mail reader's size limit
+   *   no_file  it has no PDF and no Word file
+   */
+  reason: JobEmailCouldNotRead;
+} & EmailDetailsView;
+
+export type NotReadEmailsView = {
+  emails: NotReadEmailView[];
+  /** Hand it back as `offset` to get the next emails. Null when these were the last. */
+  nextOffset: number | null;
+};
+
+function toNotReadView(mailboxAddress: string | null, row: JobEmailNotReadRow): NotReadEmailView {
+  const reason = COULD_NOT_READ_REASONS.find((word) => word === row.reading_error);
+  return {
+    id: row.id,
+    receivedAt: row.received_at,
+    // A word this code does not know is shown as the most general reason.
+    reason: reason ?? "broken",
+    ...toEmailDetails(mailboxAddress, {
+      sender: row.sender,
+      messageId: row.message_id,
+      fileNames: row.file_names ?? [],
+    }),
+  };
+}
 
 /**
  * Why a click started nothing.
@@ -165,6 +223,36 @@ export class JobReadingService {
     const job = await this.jobs.findById(tenantId, jobId);
     if (!job) throw jobNotFound();
     return this.view(tenantId, job);
+  }
+
+  /**
+   * The job's emails that are in and could not be read, oldest first, 50 a
+   * call. HR opens each in the mailbox; nothing here can be changed or
+   * started. A job that is not the company's: not found.
+   *
+   * One email more than a page is asked for, to know whether more follow.
+   */
+  async listCouldNotRead(
+    tenantId: string,
+    jobId: string,
+    offset: number,
+  ): Promise<NotReadEmailsView> {
+    if (!z.uuid().safeParse(jobId).success) throw jobNotFound();
+
+    const job = await this.jobs.findById(tenantId, jobId);
+    if (!job) throw jobNotFound();
+
+    const rows = await this.jobEmails.listCouldNotRead(
+      tenantId,
+      job.id,
+      offset,
+      COULD_NOT_READ_PAGE_SIZE + 1,
+    );
+    const shown = rows.slice(0, COULD_NOT_READ_PAGE_SIZE);
+    return {
+      emails: shown.map((row) => toNotReadView(job.mailbox_address, row)),
+      nextOffset: rows.length > COULD_NOT_READ_PAGE_SIZE ? offset + shown.length : null,
+    };
   }
 
   /** Starts a round of the oldest emails that wait. */

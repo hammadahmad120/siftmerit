@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { useJob } from "@/components/job-frame";
+import { ReadingCouldNotRead } from "@/components/reading-could-not-read";
 import { StepPlaceholder } from "@/components/step-placeholder";
 import {
   ApiError,
@@ -87,9 +88,10 @@ function countsLine(reading: JobReading): string {
 
 /**
  * Step 3 of a job, as far as it is built: the button that starts a round of
- * reading, and one line that says how the reading stands. The step's card
- * and its numbers come with a later task; until then the page keeps its
- * placeholder text.
+ * reading, one line that says how the reading stands, and the first tile of
+ * the step's page, "Could not be read". The step's main card and its other
+ * tiles come with later tasks; until then the page keeps its placeholder
+ * text.
  *
  * What a round does today: the worker fetches each email from the mailbox
  * and saves the text of its PDF and Word files. An email with no file that
@@ -259,6 +261,11 @@ export function JobReadingStep() {
           onClick: () => void start(),
         },
       }}
-    />
+    >
+      {/* A tile shows once the job has had a round: before that there is no result to count. */}
+      {reading && round !== null ? (
+        <ReadingCouldNotRead jobId={jobId} count={reading.counts.couldNotRead} />
+      ) : null}
+    </StepPlaceholder>
   );
 }

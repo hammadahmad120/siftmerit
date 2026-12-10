@@ -139,9 +139,12 @@ export function JobApplications() {
  * application; every other listed email will be read.
  *
  * Nothing is confirmed on this page. The way on is a plain "Next" in the
- * bar, which says how many emails will be read. It is on once a search has
- * ended and at least one email is in. The click that starts the reading,
- * and spends AI money, is made in step 3.
+ * bar. It is on once a search has ended and at least one email is in, and
+ * while it is off the bar says why. The bar shows no count: the heading of
+ * the list has the numbers ("Emails found · 23 · 2 left out"), and a line
+ * "21 will be read" read as "will be read again" once the reading had
+ * started. The click that starts the reading, and spends AI money, is made
+ * in step 3.
  */
 function MailboxSearch() {
   const { job, setEmailsIn } = useJob();
@@ -327,18 +330,15 @@ function MailboxSearch() {
 
   const searching = starting || unfinished;
   const { total, leftOut } = emails;
-  // The emails that are in: listed and not left out. Their CVs will be read.
+  // The emails that are in: listed and not left out.
   const emailsIn = total - leftOut;
 
-  // The one line of the bar: how many emails will be read, or why "Next" is off.
-  let barNote: string;
+  // The one line of the bar: why "Next" is off. When it is on, the bar has
+  // no line; the counts stand in the heading of the list.
+  let barNote: string | undefined;
   if (searching) barNote = "Searching your mailbox. You can go on when the search has ended.";
   else if (total === 0) barNote = "Search your mailbox to find the applications.";
   else if (emailsIn === 0) barNote = "Every email is left out. Put at least one back to go on.";
-  else if (leftOut === 0) barNote = `${emailCount(total)} will be read.`;
-  else {
-    barNote = `${emailsIn.toLocaleString()} of ${total.toLocaleString()} will be read · ${leftOut.toLocaleString()} left out`;
-  }
 
   return (
     <>
