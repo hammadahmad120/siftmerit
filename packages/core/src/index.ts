@@ -61,7 +61,13 @@ export type { MailSearchDeps, MailSearchPageResult } from "./mail-search/search-
 export { cvFileKind } from "./mail-search/cv-files.js";
 export { fetchJobEmail, FileNotReadError, filesToKeep } from "./cv-reading/fetch-email.js";
 export type { CvReadingDeps, FetchEmailResult } from "./cv-reading/fetch-email.js";
-export { closeReadingRoundIfDone, stopReadingRound } from "./cv-reading/round.js";
+export {
+  closeReadingRoundIfDone,
+  CV_READING_EMPTY_ROUND_AFTER_MS,
+  CV_READING_ROUND_SIZE,
+  CV_READING_STALE_AFTER_MS,
+  stopReadingRound,
+} from "./cv-reading/round.js";
 export {
   cleanSubject,
   NAME_PART_MAX_WORDS,

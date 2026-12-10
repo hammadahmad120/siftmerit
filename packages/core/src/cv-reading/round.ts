@@ -14,6 +14,29 @@
 import type { JobEmailRepository } from "../job-emails.repository.js";
 import type { WorkRunError, WorkRunRepository } from "../work-runs.repository.js";
 
+/** The most emails one round reads. HR starts the next round with a click. A starting value. */
+export const CV_READING_ROUND_SIZE = 50;
+
+/**
+ * A round whose row has not changed for this long counts as stopped. A round
+ * that is working changes its row whenever an item starts a try, and the
+ * longest quiet stretch of a working round is one mail call of a minute. A
+ * starting value, the same as for a mail search.
+ *
+ * Nothing closes a stopped round: when the worker is back it finds the
+ * round's items in the queue and goes on. HR is told, and cannot start
+ * another round meanwhile.
+ */
+export const CV_READING_STALE_AFTER_MS = 5 * 60 * 1000;
+
+/**
+ * How old a round with no queued email must be before it is taken for a
+ * round that was left behind, and closed. A new round has no queued email
+ * for the moment between its row being saved and its emails being marked,
+ * and must not be closed in that moment.
+ */
+export const CV_READING_EMPTY_ROUND_AFTER_MS = 60 * 1000;
+
 type RoundDeps = {
   jobEmails: Pick<JobEmailRepository, "countQueuedInRound" | "returnQueuedToWaiting">;
   workRuns: Pick<WorkRunRepository, "markDone" | "markFailed">;

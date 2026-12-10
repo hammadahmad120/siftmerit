@@ -2,6 +2,7 @@ import {
   createCompanyMailboxes,
   createQueueTroubleLogger,
   createSecretClient,
+  CvReadingQueue,
   JobEmailRepository,
   JobRepository,
   JobRequirementRepository,
@@ -15,6 +16,7 @@ import cors from "cors";
 import express from "express";
 import type { Env } from "./config/env.js";
 import { createJobEmailsController } from "./controllers/job-emails.controller.js";
+import { createJobReadingController } from "./controllers/job-reading.controller.js";
 import { createJobsController } from "./controllers/jobs.controller.js";
 import { createMailboxController } from "./controllers/mailbox.controller.js";
 import { createMeController } from "./controllers/me.controller.js";
@@ -27,12 +29,14 @@ import { TenantMemberRepository } from "./repositories/tenant-member.repository.
 import { TenantRepository } from "./repositories/tenant.repository.js";
 import { healthRoutes } from "./routes/v1/health.routes.js";
 import { createJobEmailsRoutes } from "./routes/v1/job-emails.routes.js";
+import { createJobReadingRoutes } from "./routes/v1/job-reading.routes.js";
 import { createJobsRoutes } from "./routes/v1/jobs.routes.js";
 import { createMailboxRoutes } from "./routes/v1/mailbox.routes.js";
 import { createMeRoutes } from "./routes/v1/me.routes.js";
 import { createRequirementsRoutes } from "./routes/v1/requirements.routes.js";
 import { AuthService } from "./services/auth.service.js";
 import { JobEmailService } from "./services/job-email.service.js";
+import { JobReadingService } from "./services/job-reading.service.js";
 import { JobService } from "./services/job.service.js";
 import { MailboxService } from "./services/mailbox.service.js";
 import { RequirementService } from "./services/requirement.service.js";
@@ -62,6 +66,7 @@ export function createApp(env: Env, logger: Logger) {
   const onQueueTrouble = createQueueTroubleLogger(logger);
   const requirementsQueue = new RequirementsQueue(env.REDIS_URL, onQueueTrouble);
   const mailSearchQueue = new MailSearchQueue(env.REDIS_URL, onQueueTrouble);
+  const cvReadingQueue = new CvReadingQueue(env.REDIS_URL, onQueueTrouble);
 
   // The companies' mailboxes: the mailsift client, which reads each company's
   // secret from the database when it needs a new pass. Nothing is asked of
@@ -131,6 +136,21 @@ export function createApp(env: Env, logger: Logger) {
           workRunRepository,
           mailboxConnectionRepository,
           mailSearchQueue,
+        ),
+      ),
+    }),
+  );
+  v1.use(
+    createJobReadingRoutes({
+      requireUser,
+      requireTenant,
+      jobReadingController: createJobReadingController(
+        new JobReadingService(
+          jobRepository,
+          jobEmailRepository,
+          workRunRepository,
+          mailboxConnectionRepository,
+          cvReadingQueue,
         ),
       ),
     }),

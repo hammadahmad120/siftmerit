@@ -1,0 +1,351 @@
+import {
+  closeReadingRoundIfDone,
+  CV_READING_EMPTY_ROUND_AFTER_MS,
+  CV_READING_ROUND_SIZE,
+  CV_READING_STALE_AFTER_MS,
+  QueueUnavailableError,
+  sameMailboxAddress,
+  stopReadingRound,
+  WorkRunAlreadyActiveError,
+  type CvReadingQueue,
+  type EmailReadingCounts,
+  type JobEmailRepository,
+  type JobRepository,
+  type JobRow,
+  type MailboxConnectionRepository,
+  type WorkRunError,
+  type WorkRunRepository,
+  type WorkRunRow,
+} from "@siftmerit/core";
+import { z } from "zod";
+import { ConflictError, NotFoundError, ServiceUnavailableError } from "../lib/errors.js";
+
+/**
+ * What a caller sends with "Try again": `emailId` for one failed email, or
+ * nothing for every failed email of the job. The company and the job are not
+ * part of it: the company comes from the sign-in check and the job from the
+ * address.
+ */
+export const tryAgainRequestSchema = z.object({
+  emailId: z.uuid().nullable().optional(),
+});
+
+/**
+ * Where a job's newest round stands, as the page shows it.
+ *
+ *   running  its emails are being read
+ *   stopped  it is unfinished and has not moved for five minutes: the worker
+ *            is away. It goes on by itself when the worker is back; nothing
+ *            can be started meanwhile
+ *   done     every email of it has its result, or has failed alone
+ *   failed   it was stopped as a whole; `error` says why
+ */
+export type ReadingRoundView = {
+  id: string;
+  status: "running" | "stopped" | "done" | "failed";
+  /** Why the round was stopped as a whole, as a short fixed word. Null unless it failed. */
+  error: WorkRunError | null;
+  createdAt: string;
+  finishedAt: string | null;
+};
+
+/** What the CV reading step shows for one job. */
+export type JobReadingView = {
+  /**
+   * The job's emails that are in, by how far their reading got. Left-out
+   * emails are not counted: HR took them out of the reading.
+   */
+  counts: {
+    /** All of them. */
+    in: number;
+    /** Not read yet: the next round takes the oldest of these. */
+    waiting: number;
+    /** Picked by the round that is running. */
+    queued: number;
+    /** The text of their files is saved. */
+    fetched: number;
+    /** Failed on every try. HR tries them again. */
+    failed: number;
+    /** No longer in the mailbox. A result, not a failure. */
+    notInMailbox: number;
+  };
+  /** The job's newest round, or null when none was ever started. */
+  round: ReadingRoundView | null;
+  /** The most emails one round takes. */
+  roundSize: number;
+};
+
+/**
+ * Why a click started nothing.
+ *
+ *   round_running    a round of this job is being read
+ *   round_stopped    a round of this job stopped moving and is not over
+ *   nothing_to_read  no email of the kind asked for: none waits, or none failed
+ */
+export type NotStartedReason = "round_running" | "round_stopped" | "nothing_to_read";
+
+export type StartReadingAnswer =
+  | { started: true; emails: number; reading: JobReadingView }
+  | { started: false; reason: NotStartedReason; reading: JobReadingView };
+
+const UNFINISHED = new Set(["waiting", "running"]);
+
+function toRoundView(row: WorkRunRow, now: number): ReadingRoundView {
+  let status: ReadingRoundView["status"];
+  if (row.status === "done") status = "done";
+  else if (row.status === "failed") status = "failed";
+  else status = now - Date.parse(row.updated_at) > CV_READING_STALE_AFTER_MS ? "stopped" : "running";
+
+  return {
+    id: row.id,
+    status,
+    error: row.status === "failed" ? row.error : null,
+    createdAt: row.created_at,
+    finishedAt: row.finished_at,
+  };
+}
+
+function toView(counts: EmailReadingCounts, round: WorkRunRow | null): JobReadingView {
+  return {
+    counts: {
+      in: counts.waiting + counts.queued + counts.fetched + counts.failed + counts.not_in_mailbox,
+      waiting: counts.waiting,
+      queued: counts.queued,
+      fetched: counts.fetched,
+      failed: counts.failed,
+      notInMailbox: counts.not_in_mailbox,
+    },
+    round: round ? toRoundView(round, Date.now()) : null,
+    roundSize: CV_READING_ROUND_SIZE,
+  };
+}
+
+function jobNotFound(): NotFoundError {
+  return new NotFoundError("This job does not exist.", "job_not_found");
+}
+
+/**
+ * The rules for reading a job's emails: the rounds HR starts.
+ *
+ * A round is up to 50 emails, one work item each. The worker fetches each
+ * email and saves the text of its files. A job reads one round at a time.
+ *
+ * Nothing here asks the mailbox: a round is picked from our own list of the
+ * job's emails, and every item fetches its own email. So a click answers at
+ * once.
+ *
+ * This is a workflow action. The button on the CV reading step calls it, and
+ * the chat agent's tool will call the same function.
+ */
+export class JobReadingService {
+  constructor(
+    private readonly jobs: JobRepository,
+    private readonly jobEmails: JobEmailRepository,
+    private readonly workRuns: WorkRunRepository,
+    private readonly connections: MailboxConnectionRepository,
+    private readonly queue: CvReadingQueue,
+  ) {}
+
+  /**
+   * How a job's reading stands: the counts and the newest round. A job that
+   * is not the company's: not found.
+   */
+  async get(tenantId: string, jobId: string): Promise<JobReadingView> {
+    if (!z.uuid().safeParse(jobId).success) throw jobNotFound();
+
+    const job = await this.jobs.findById(tenantId, jobId);
+    if (!job) throw jobNotFound();
+    return this.view(tenantId, job);
+  }
+
+  /** Starts a round of the oldest emails that wait. */
+  start(tenantId: string, requestId: string, jobId: string): Promise<StartReadingAnswer> {
+    return this.startRound(tenantId, requestId, jobId, { from: "waiting" });
+  }
+
+  /**
+   * Starts a round of failed emails: the one named, or the oldest of all
+   * that failed. A try again is a round like any other, so it cannot run
+   * beside another round of the job.
+   */
+  tryAgain(
+    tenantId: string,
+    requestId: string,
+    jobId: string,
+    emailId: string | null,
+  ): Promise<StartReadingAnswer> {
+    return this.startRound(tenantId, requestId, jobId, { from: "failed", emailId });
+  }
+
+  /**
+   * The newest round and the counts. Before they are read, a round that was
+   * left behind with no queued email is closed; see `closeRoundLeftEmpty`.
+   */
+  private async view(tenantId: string, job: JobRow): Promise<JobReadingView> {
+    let round = await this.workRuns.findNewestForJob(tenantId, job.id, "cv_reading");
+    if (round && (await this.closeRoundLeftEmpty(tenantId, round))) {
+      round = await this.workRuns.findNewestForJob(tenantId, job.id, "cv_reading");
+    }
+    const counts = await this.jobEmails.readingCounts(tenantId, job.id);
+    return toView(counts, round);
+  }
+
+  /**
+   * Closes an unfinished round that has no queued email, and answers whether
+   * it did.
+   *
+   * A round's steps are separate statements. A program that dies between
+   * two of them can leave a round that says "running" with nothing left to
+   * run: the API after saving the round's row and before marking its
+   * emails, or an item after saving its email and before closing the round.
+   * Such a round would keep the button off for ever, so it is closed here,
+   * by the next look at the job's reading or the next start.
+   *
+   * A round younger than a minute is left alone: a round that is just being
+   * started has no queued email yet.
+   */
+  private async closeRoundLeftEmpty(tenantId: string, round: WorkRunRow): Promise<boolean> {
+    if (!UNFINISHED.has(round.status)) return false;
+    if (Date.now() - Date.parse(round.created_at) < CV_READING_EMPTY_ROUND_AFTER_MS) return false;
+    return closeReadingRoundIfDone(
+      { jobEmails: this.jobEmails, workRuns: this.workRuns },
+      tenantId,
+      round.id,
+    );
+  }
+
+  /**
+   * Starts a round. In order:
+   *
+   * 1. The job must be the company's and open, and the mailbox the job's
+   *    emails were listed from must be connected and readable. An item
+   *    would find the same, so this only tells HR at once.
+   * 2. A job reads one round at a time. While a round is unfinished nothing
+   *    is started: neither beside a round that is moving, nor beside one
+   *    that stopped moving. A stopped round is not closed here; it goes on
+   *    when the worker is back.
+   * 3. The emails are picked from our own list: the oldest that are in and
+   *    wait, or failed. The mailbox is not asked.
+   * 4. The round's row is saved. The database allows a job one unfinished
+   *    round: of two clicks at the same moment one row is refused, and that
+   *    click starts nothing.
+   * 5. The picked emails are marked queued, by one statement that looks
+   *    again whether each is still in and still as it was picked. Only the
+   *    emails it marked are read: one HR left out a moment ago is passed
+   *    over.
+   * 6. One work item per marked email is queued. An item carries IDs only.
+   * 7. If queuing fails, the round is stopped: its emails wait again, and
+   *    the round does not say "running" for work that will never come.
+   *
+   * A start that was turned down by 2, 3 or 4 is not an error: the answer
+   * says `started: false` with the reason and the state as it is.
+   */
+  private async startRound(
+    tenantId: string,
+    requestId: string,
+    jobId: string,
+    pick: { from: "waiting" } | { from: "failed"; emailId: string | null },
+  ): Promise<StartReadingAnswer> {
+    if (!z.uuid().safeParse(jobId).success) throw jobNotFound();
+
+    const [job, connection, newest] = await Promise.all([
+      this.jobs.findById(tenantId, jobId),
+      this.connections.find(tenantId),
+      this.workRuns.findNewestForJob(tenantId, jobId, "cv_reading"),
+    ]);
+    if (!job) throw jobNotFound();
+    if (job.status !== "open") {
+      throw new ConflictError(
+        "This job is not open. Confirm its requirements first.",
+        "job_not_open",
+      );
+    }
+    if (!connection) {
+      throw new ConflictError("No mailbox is connected.", "mailbox_not_connected");
+    }
+    if (connection.status === "reconnect_needed") {
+      throw new ConflictError(
+        "Access to the mailbox has ended. Reconnect it in Settings.",
+        "mailbox_access_ended",
+      );
+    }
+    if (
+      job.mailbox_address !== null &&
+      !sameMailboxAddress(job.mailbox_address, connection.email_address)
+    ) {
+      throw new ConflictError(
+        "This job's emails were listed from another mailbox.",
+        "mailbox_differs",
+      );
+    }
+
+    const notStarted = async (reason: NotStartedReason): Promise<StartReadingAnswer> => ({
+      started: false,
+      reason,
+      reading: await this.view(tenantId, job),
+    });
+
+    if (newest && UNFINISHED.has(newest.status)) {
+      const closed = await this.closeRoundLeftEmpty(tenantId, newest);
+      if (!closed) {
+        const stopped = Date.now() - Date.parse(newest.updated_at) > CV_READING_STALE_AFTER_MS;
+        return notStarted(stopped ? "round_stopped" : "round_running");
+      }
+    }
+
+    const picked =
+      pick.from === "failed" && pick.emailId
+        ? [pick.emailId]
+        : await this.jobEmails.findOldest(tenantId, jobId, pick.from, CV_READING_ROUND_SIZE);
+    if (picked.length === 0) return notStarted("nothing_to_read");
+
+    let run: WorkRunRow;
+    try {
+      run = await this.workRuns.insert(tenantId, "cv_reading", jobId);
+    } catch (error) {
+      // Another click saved its round in the same moment.
+      if (error instanceof WorkRunAlreadyActiveError) return notStarted("round_running");
+      throw error;
+    }
+
+    const rounds = { jobEmails: this.jobEmails, workRuns: this.workRuns };
+
+    let marked: string[];
+    try {
+      marked = await this.jobEmails.markQueued(tenantId, jobId, run.id, picked, pick.from);
+    } catch (error) {
+      // The round has a row and no email. It is ended, so it does not keep the button off.
+      await stopReadingRound(rounds, tenantId, run.id, "work_failed");
+      throw error;
+    }
+    if (marked.length === 0) {
+      // Every picked email changed in between: left out, or not failed any more.
+      await this.workRuns.markDone(tenantId, run.id);
+      return notStarted("nothing_to_read");
+    }
+
+    try {
+      await this.queue.addRound(
+        marked.map((emailId) => ({ workRunId: run.id, tenantId, jobId, emailId, requestId })),
+      );
+    } catch (error) {
+      // Some items may have been taken before the queue failed. Each finds
+      // its email no longer queued for the round, and does nothing.
+      await stopReadingRound(
+        rounds,
+        tenantId,
+        run.id,
+        error instanceof QueueUnavailableError ? "queue_unavailable" : "work_failed",
+      );
+      if (error instanceof QueueUnavailableError) {
+        throw new ServiceUnavailableError(
+          "The work queue cannot be reached. Try again in a moment.",
+          "queue_unavailable",
+        );
+      }
+      throw error;
+    }
+
+    return { started: true, emails: marked.length, reading: await this.view(tenantId, job) };
+  }
+}

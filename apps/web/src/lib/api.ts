@@ -567,6 +567,79 @@ export function setEmailsLeftOut(
 }
 
 /**
+ * Where a job's newest reading round stands.
+ *
+ *   running  its emails are being read
+ *   stopped  it has not moved for five minutes: the worker is away. It goes
+ *            on by itself when the worker is back
+ *   done     every email of it has its result, or has failed alone
+ *   failed   it was stopped as a whole; `error` says why
+ */
+export type ReadingRound = {
+  id: string;
+  status: "running" | "stopped" | "done" | "failed";
+  /** Why the round was stopped as a whole, as a short fixed word. Null unless it failed. */
+  error: string | null;
+  createdAt: string;
+  finishedAt: string | null;
+};
+
+/** How the reading of a job's emails stands. Left-out emails are not counted. */
+export type JobReading = {
+  counts: {
+    /** All emails that are in. */
+    in: number;
+    /** Not read yet. */
+    waiting: number;
+    /** Picked by the round that is running. */
+    queued: number;
+    /** The text of their files is saved. */
+    fetched: number;
+    /** Failed on every try. */
+    failed: number;
+    /** No longer in the mailbox. */
+    notInMailbox: number;
+  };
+  /** The job's newest round, or null when none was ever started. */
+  round: ReadingRound | null;
+  /** The most emails one round takes. */
+  roundSize: number;
+};
+
+/** What a click on "Start reading" brought. `started: false` comes with the reason. */
+export type StartReadingAnswer =
+  | { started: true; emails: number; reading: JobReading }
+  | {
+      started: false;
+      reason: "round_running" | "round_stopped" | "nothing_to_read";
+      reading: JobReading;
+    };
+
+/**
+ * How the reading of a job's emails stands: the counts and the newest round.
+ * A job that is not the company's gets an `ApiError` with status 404 and the
+ * code `job_not_found`.
+ */
+export function getJobReading(jobId: string): Promise<{ reading: JobReading }> {
+  return apiFetch<{ reading: JobReading }>(`/v1/jobs/${encodeURIComponent(jobId)}/reading`);
+}
+
+/**
+ * Starts a round of reading: the oldest emails that wait, 50 at most. The
+ * answer always holds the state as it stands. `started` is false when
+ * nothing was started: a round is running or has stopped moving, or no
+ * email waits. An `ApiError` with status 409 means the job is not open
+ * (`job_not_open`), no mailbox is connected (`mailbox_not_connected`), its
+ * access has ended (`mailbox_access_ended`) or it is another mailbox than
+ * the job's (`mailbox_differs`); 503 means the work queue cannot be reached.
+ */
+export function startJobReading(jobId: string): Promise<StartReadingAnswer> {
+  return apiFetch<StartReadingAnswer>(`/v1/jobs/${encodeURIComponent(jobId)}/reading/start`, {
+    method: "POST",
+  });
+}
+
+/**
  * Where a company's mailbox stands. `reconnect_needed`: Google no longer
  * accepts our access (the password changed, or access was removed), and
  * somebody must click Allow again.

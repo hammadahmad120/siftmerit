@@ -1,8 +1,9 @@
 "use client";
 
 import Link from "next/link";
+import type { ReactNode } from "react";
 import { useJob } from "@/components/job-frame";
-import { StepBar } from "@/components/step-bar";
+import { StepBar, type StepAction } from "@/components/step-bar";
 import { JOB_STEPS, stepJobOpensOn, stepPath, stepStates, type StepKey } from "@/lib/job-steps";
 import { LINK_BUTTON_CLASSES } from "@/lib/styles";
 
@@ -16,8 +17,20 @@ import { LINK_BUTTON_CLASSES } from "@/lib/styles";
  * - The step is open: that it is not built yet.
  *
  * The task that builds a step replaces this with the step's real content.
+ *
+ * A step that is built in part hands in two things for when it is open:
+ * `openText`, which says what works already, and `bar`, the note and the
+ * action of the bar at the bottom. A locked step shows neither.
  */
-export function StepPlaceholder({ step }: { step: StepKey }) {
+export function StepPlaceholder({
+  step,
+  openText,
+  bar,
+}: {
+  step: StepKey;
+  openText?: string;
+  bar?: { note?: ReactNode; action?: StepAction };
+}) {
   const { job } = useJob();
   const details = JOB_STEPS.find((item) => item.key === step);
   if (!details) return null;
@@ -51,11 +64,13 @@ export function StepPlaceholder({ step }: { step: StepKey }) {
             ) : null}
           </>
         ) : (
-          <p className="mt-3 text-sm font-medium">This step is open, and it is not built yet.</p>
+          <p className="mt-3 text-sm font-medium">
+            {openText ?? "This step is open, and it is not built yet."}
+          </p>
         )}
       </div>
 
-      <StepBar step={step} />
+      <StepBar step={step} note={locked ? undefined : bar?.note} action={locked ? undefined : bar?.action} />
     </div>
   );
 }

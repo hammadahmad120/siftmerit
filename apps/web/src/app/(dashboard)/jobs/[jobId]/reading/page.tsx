@@ -1,7 +1,8 @@
-import { StepPlaceholder } from "@/components/step-placeholder";
+import { JobReadingStep } from "@/components/job-reading";
 
-// The "reading" step, at `/jobs/<id>/reading`. It has no screen of its own
-// yet; the task that builds it replaces the placeholder.
+// The "reading" step, at `/jobs/<id>/reading`. Its first part is built: the
+// button that starts a round of reading. The card with its numbers comes
+// with a later task.
 export default function JobStepPage() {
-  return <StepPlaceholder step="reading" />;
+  return <JobReadingStep />;
 }
