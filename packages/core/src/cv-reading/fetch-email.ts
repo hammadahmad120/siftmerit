@@ -1,5 +1,5 @@
-// The first step of reading one email: fetch it from the mailbox and save
-// the text of its files.
+// The first step of reading one email: fetch it from the mailbox, look
+// whether any of its files can be read, and save the text of its files.
 //
 // From an email the product takes the text of its PDF and Word files, never
 // the files themselves and never the email's own message. The text of every
@@ -7,14 +7,21 @@
 // a later step. A file of another kind, such as the picture in a signature,
 // is passed over.
 //
+// Before the save comes the free check (`free-check.ts`): an email with at
+// least one file that has text is saved as fetched and goes on; an email
+// with none is saved as "could not be read", and the product is finished
+// with it. The check and the save are one step, so no email is ever saved
+// as fetched without having passed it.
+//
 // This file does one email: look whether it is still to be read, ask the
-// mailbox, tidy, save. The work item around it (the worker's handler)
-// decides about another try.
+// mailbox, tidy, check, save. The work item around it (the worker's
+// handler) decides about another try.
 
 import {
   JOB_EMAIL_FILE_NAME_MAX,
   JOB_EMAIL_FILE_TEXT_MAX,
   JOB_EMAIL_FILES_KEPT_MAX,
+  type JobEmailCouldNotRead,
   type JobEmailRepository,
   type NewJobEmailFile,
 } from "../job-emails.repository.js";
@@ -31,6 +38,7 @@ import { MailboxError } from "../mailbox/errors.js";
 import type { FetchedEmail, FetchedEmailFile } from "../mailbox/mailsift-client.js";
 import { cvFileKind } from "../mail-search/cv-files.js";
 import type { WorkRunError, WorkRunRepository } from "../work-runs.repository.js";
+import { checkEmailFiles, hasEnoughText } from "./free-check.js";
 import { stopReadingRound } from "./round.js";
 
 /**
@@ -72,11 +80,18 @@ export type CvReadingDeps = {
 /** How the fetch of one email ended. */
 export type FetchEmailResult =
   /**
-   * The text of its files is saved. `files` were kept, `withText` of them
-   * have text. `downloaded` is every file of the email that the mail reader
-   * downloaded, a picture in a signature too: what the call cost at Gmail.
+   * The text of its files is saved, and at least one of them has text.
+   * `files` were kept, `withText` of them have text. `downloaded` is every
+   * file of the email that the mail reader downloaded, a picture in a
+   * signature too: what the call cost at Gmail.
    */
   | { outcome: "fetched"; files: number; withText: number; downloaded: number }
+  /**
+   * The email was fetched and none of its files has text. Saved as its
+   * result, with `reason`; nothing reads it a second time. `files` were
+   * kept, each with its own reason.
+   */
+  | { outcome: "could_not_read"; reason: JobEmailCouldNotRead; files: number; downloaded: number }
   /** The email is no longer in the mailbox. Saved as its result; nothing to try again. */
   | { outcome: "not_in_mailbox" }
   /**
@@ -122,8 +137,10 @@ function toFile(file: FetchedEmailFile, brokenIsFinal: boolean): NewJobEmailFile
   }
 
   const whole = (file.text ?? "").replace(NUL, "");
-  // A file that gave only spaces and line breaks holds no text to read.
-  if (whole.trim() === "") return none("no_text");
+  // A file that gave nothing, or only a few words, holds no text to read:
+  // a scanned page can carry a line of its scanner app. Such text is not
+  // kept.
+  if (!hasEnoughText(whole)) return none("no_text");
 
   return {
     ...base,
@@ -148,7 +165,8 @@ export function filesToKeep(email: FetchedEmail, brokenIsFinal: boolean): NewJob
 
 /**
  * Fetches one email of a round from the company's mailbox and saves the
- * text of its files.
+ * text of its files: as fetched when at least one file has text, and as
+ * "could not be read" when none has.
  *
  * It is safe to run twice. The save happens only while the email is still
  * queued for this round, so a second run after a save changes nothing, and
@@ -241,6 +259,25 @@ export async function fetchJobEmail(
   }
 
   const files = filesToKeep(fetched, lastTry);
+
+  // The free check, on what is about to be saved. With no file that has
+  // text the product is finished with the email: HR reads it in the mailbox.
+  const check = checkEmailFiles(files);
+  if (!check.readable) {
+    const saved = await deps.jobEmails.saveReading(tenantId, jobId, workRunId, emailId, {
+      status: "could_not_read",
+      reason: check.reason,
+      files,
+    });
+    if (saved !== "saved") return { outcome: "not_mine" };
+    return {
+      outcome: "could_not_read",
+      reason: check.reason,
+      files: files.length,
+      downloaded: fetched.attachments.length,
+    };
+  }
+
   const saved = await deps.jobEmails.saveReading(tenantId, jobId, workRunId, emailId, {
     status: "fetched",
     files,

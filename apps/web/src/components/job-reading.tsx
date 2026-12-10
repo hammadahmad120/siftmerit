@@ -74,10 +74,11 @@ function whyRoundFailed(error: string | null): ReactNode {
   return "The reading stopped because something went wrong on our side.";
 }
 
-/** The counts as one line: "Fetched 20 of 22 · 1 had a problem · 1 waiting". */
+/** The counts as one line: "Fetched 20 of 22 · 1 could not be read · 1 waiting". */
 function countsLine(reading: JobReading): string {
   const { counts } = reading;
   const parts = [`Fetched ${counts.fetched} of ${counts.in}`];
+  if (counts.couldNotRead > 0) parts.push(`${counts.couldNotRead} could not be read`);
   if (counts.failed > 0) parts.push(`${counts.failed} had a problem`);
   if (counts.notInMailbox > 0) parts.push(`${counts.notInMailbox} no longer in the mailbox`);
   if (counts.waiting > 0) parts.push(`${counts.waiting} waiting`);
@@ -91,7 +92,8 @@ function countsLine(reading: JobReading): string {
  * placeholder text.
  *
  * What a round does today: the worker fetches each email from the mailbox
- * and saves the text of its PDF and Word files. No AI reads anything yet.
+ * and saves the text of its PDF and Word files. An email with no file that
+ * has text is counted as "could not be read". No AI reads anything yet.
  *
  * The click only asks the API to start a round, and the API answers at
  * once. The work happens in the worker, so while a round runs the page asks

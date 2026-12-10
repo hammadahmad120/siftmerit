@@ -68,6 +68,8 @@ export type JobReadingView = {
     failed: number;
     /** No longer in the mailbox. A result, not a failure. */
     notInMailbox: number;
+    /** Fetched, and none of their files has text. A result, and final. */
+    couldNotRead: number;
   };
   /** The job's newest round, or null when none was ever started. */
   round: ReadingRoundView | null;
@@ -108,12 +110,19 @@ function toRoundView(row: WorkRunRow, now: number): ReadingRoundView {
 function toView(counts: EmailReadingCounts, round: WorkRunRow | null): JobReadingView {
   return {
     counts: {
-      in: counts.waiting + counts.queued + counts.fetched + counts.failed + counts.not_in_mailbox,
+      in:
+        counts.waiting +
+        counts.queued +
+        counts.fetched +
+        counts.failed +
+        counts.not_in_mailbox +
+        counts.could_not_read,
       waiting: counts.waiting,
       queued: counts.queued,
       fetched: counts.fetched,
       failed: counts.failed,
       notInMailbox: counts.not_in_mailbox,
+      couldNotRead: counts.could_not_read,
     },
     round: round ? toRoundView(round, Date.now()) : null,
     roundSize: CV_READING_ROUND_SIZE,

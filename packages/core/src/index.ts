@@ -70,6 +70,8 @@ export type { MailSearchDeps, MailSearchPageResult } from "./mail-search/search-
 export { cvFileKind } from "./mail-search/cv-files.js";
 export { fetchJobEmail, FileNotReadError, filesToKeep } from "./cv-reading/fetch-email.js";
 export type { CvReadingDeps, FetchEmailResult } from "./cv-reading/fetch-email.js";
+export { checkEmailFiles, FILE_TEXT_MIN_CHARS, hasEnoughText } from "./cv-reading/free-check.js";
+export type { EmailFilesCheck } from "./cv-reading/free-check.js";
 export {
   closeReadingRoundIfDone,
   CV_READING_EMPTY_ROUND_AFTER_MS,
@@ -95,6 +97,7 @@ export type {
   EmailReadingEnding,
   EmailReadingError,
   EmailReadingStatus,
+  JobEmailCouldNotRead,
   JobEmailCounts,
   JobEmailFileKind,
   JobEmailFileNoText,

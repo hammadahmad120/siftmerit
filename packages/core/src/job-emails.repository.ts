@@ -103,15 +103,22 @@ export type JobEmailCounts = {
  *
  *   waiting         not read yet; the next round picks the oldest of these
  *   queued          picked by a round; its work item is queued or running
- *   fetched         the text of its files is saved
+ *   fetched         the text of its files is saved, and at least one file has text
  *   failed          its item failed on every try; HR tries it again
  *   not_in_mailbox  it was gone from the mailbox when its item asked
+ *   could_not_read  it was fetched, and none of its files has text
  *
  * Queued, fetched and failed are "midway": a "Leave out" undoes them. An
- * email the product is finished with (so far: `not_in_mailbox`) is only
- * hidden by a "Leave out".
+ * email the product is finished with (`not_in_mailbox`, `could_not_read`)
+ * is only hidden by a "Leave out", and nothing reads it a second time.
  */
-export type EmailReadingStatus = "waiting" | "queued" | "fetched" | "failed" | "not_in_mailbox";
+export type EmailReadingStatus =
+  | "waiting"
+  | "queued"
+  | "fetched"
+  | "failed"
+  | "not_in_mailbox"
+  | "could_not_read";
 
 /** Every reading status, for counting. */
 export const EMAIL_READING_STATUSES: readonly EmailReadingStatus[] = [
@@ -120,6 +127,7 @@ export const EMAIL_READING_STATUSES: readonly EmailReadingStatus[] = [
   "fetched",
   "failed",
   "not_in_mailbox",
+  "could_not_read",
 ];
 
 /**
@@ -146,6 +154,13 @@ export type JobEmailFileKind = "pdf" | "docx";
  */
 export type JobEmailFileNoText = "no_text" | "broken" | "too_big";
 
+/**
+ * Why an email could not be read, as a short fixed word: the reason of its
+ * first file, or `no_file` when it has no PDF and no Word file at all. It
+ * is kept in the email's `reading_error`, like the reason of a failed email.
+ */
+export type JobEmailCouldNotRead = JobEmailFileNoText | "no_file";
+
 /** The most files of one email whose text is kept. A rule of the table too. */
 export const JOB_EMAIL_FILES_KEPT_MAX = 10;
 /** The longest text one file keeps. The mail reader cuts at this length; a rule of the table too. */
@@ -164,7 +179,10 @@ export type NewJobEmailFile = {
 
 /** How a work item ended with its email. */
 export type EmailReadingEnding =
+  /** At least one of `files` has text. */
   | { status: "fetched"; files: NewJobEmailFile[] }
+  /** None of `files` has text; each of them says why, and `reason` says it for the email. */
+  | { status: "could_not_read"; reason: JobEmailCouldNotRead; files: NewJobEmailFile[] }
   | { status: "failed"; error: EmailReadingError }
   | { status: "not_in_mailbox" };
 
@@ -588,9 +606,14 @@ export class JobEmailRepository {
       p_run_id: runId,
       p_email_id: emailId,
       p_status: ending.status,
-      p_error: ending.status === "failed" ? ending.error : null,
+      p_error:
+        ending.status === "failed"
+          ? ending.error
+          : ending.status === "could_not_read"
+            ? ending.reason
+            : null,
       p_files:
-        ending.status === "fetched"
+        ending.status === "fetched" || ending.status === "could_not_read"
           ? ending.files.map((file) => ({
               file_name: file.fileName,
               file_kind: file.fileKind,

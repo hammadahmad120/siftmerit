@@ -599,6 +599,8 @@ export type JobReading = {
     failed: number;
     /** No longer in the mailbox. */
     notInMailbox: number;
+    /** Fetched, and none of their files has text. Final: HR reads them in the mailbox. */
+    couldNotRead: number;
   };
   /** The job's newest round, or null when none was ever started. */
   round: ReadingRound | null;

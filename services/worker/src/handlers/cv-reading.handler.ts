@@ -54,12 +54,13 @@ export type CvReadingHandlerDeps = CvReadingDeps & {
  *
  * One round is one run, made of one work item per email. This item fetches
  * its email from the company's mailbox and saves the text of its PDF and
- * Word files; the email is then `fetched`. Later tasks add their steps here.
+ * Word files; the email is then `fetched`, or `could_not_read` when none of
+ * its files has text. Later tasks add their steps here.
  *
  * How it can end:
  *
- * - The text is saved, or the email is no longer in the mailbox: the email
- *   has its result.
+ * - The text is saved, none of the files could be read, or the email is no
+ *   longer in the mailbox: the email has its result.
  * - The email is not this item's to read any more (HR left it out, the round
  *   was stopped): nothing is done.
  * - The mailbox itself cannot be read: the round is stopped as a whole, and
@@ -165,7 +166,10 @@ export async function runCvReadingWorkItem(
     });
     const durationMs = Date.now() - startedAt;
 
-    if (result.outcome === "fetched" && countedAt !== null) {
+    if (
+      (result.outcome === "fetched" || result.outcome === "could_not_read") &&
+      countedAt !== null
+    ) {
       // The call was counted for two files. Now the real number is known.
       // A count that cannot be put right is not worth failing a saved email for.
       await reading.speed
@@ -195,13 +199,14 @@ export async function runCvReadingWorkItem(
       return;
     }
 
-    // Counts, never a file's name or its text.
+    // Counts and a fixed word, never a file's name or its text.
     log.info("work item done", {
       queue,
       attempt,
       durationMs,
       outcome: result.outcome,
       ...(result.outcome === "fetched" ? { files: result.files, withText: result.withText } : {}),
+      ...(result.outcome === "could_not_read" ? { files: result.files, reason: result.reason } : {}),
       roundDone,
     });
   } catch (error) {
