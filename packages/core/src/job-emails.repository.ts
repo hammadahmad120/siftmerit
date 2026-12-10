@@ -98,6 +98,91 @@ export type JobEmailCounts = {
 };
 
 /**
+ * How far the reading of an email got. The same words are a rule of the
+ * table.
+ *
+ *   waiting         not read yet; the next round picks the oldest of these
+ *   queued          picked by a round; its work item is queued or running
+ *   fetched         the text of its files is saved
+ *   failed          its item failed on every try; HR tries it again
+ *   not_in_mailbox  it was gone from the mailbox when its item asked
+ *
+ * Queued, fetched and failed are "midway": a "Leave out" undoes them. An
+ * email the product is finished with (so far: `not_in_mailbox`) is only
+ * hidden by a "Leave out".
+ */
+export type EmailReadingStatus = "waiting" | "queued" | "fetched" | "failed" | "not_in_mailbox";
+
+/** Every reading status, for counting. */
+export const EMAIL_READING_STATUSES: readonly EmailReadingStatus[] = [
+  "waiting",
+  "queued",
+  "fetched",
+  "failed",
+  "not_in_mailbox",
+];
+
+/**
+ * Why an email's reading failed for good, as a short fixed word. Never a raw
+ * error message, which could repeat personal data.
+ */
+export type EmailReadingError =
+  /** Google or mailsift did not answer on any try, or Gmail said "slow down" on every one. */
+  | "mailbox_unreachable"
+  /** mailsift refused our question for this email, or answered in a form we do not know. */
+  | "fetch_refused"
+  /** The work threw an error on its last try. */
+  | "work_failed"
+  /** The worker running it died twice, and the queue gave up on it. */
+  | "worker_lost";
+
+/** The kinds of file whose text is kept. */
+export type JobEmailFileKind = "pdf" | "docx";
+
+/**
+ * Why a file has no text. `no_text`: it holds none, such as a scanned page.
+ * `broken`: it could not be read as its kind. `too_big`: it is over the mail
+ * reader's size limit.
+ */
+export type JobEmailFileNoText = "no_text" | "broken" | "too_big";
+
+/** The most files of one email whose text is kept. A rule of the table too. */
+export const JOB_EMAIL_FILES_KEPT_MAX = 10;
+/** The longest text one file keeps. The mail reader cuts at this length; a rule of the table too. */
+export const JOB_EMAIL_FILE_TEXT_MAX = 100_000;
+
+/** One file of an email, as a fetch hands it over to be saved. Exactly one of `text` and `noTextReason` is set. */
+export type NewJobEmailFile = {
+  fileName: string;
+  fileKind: JobEmailFileKind;
+  sizeBytes: number;
+  text: string | null;
+  /** The text was cut at its longest length. */
+  textCut: boolean;
+  noTextReason: JobEmailFileNoText | null;
+};
+
+/** How a work item ended with its email. */
+export type EmailReadingEnding =
+  | { status: "fetched"; files: NewJobEmailFile[] }
+  | { status: "failed"; error: EmailReadingError }
+  | { status: "not_in_mailbox" };
+
+/** What a work item needs to know of its email before it fetches it. */
+export type JobEmailForReading = {
+  id: string;
+  /** The mailbox's own ID of the email. */
+  message_id: string;
+  reading_status: EmailReadingStatus;
+  /** The round that picked it last, or null while it waits. */
+  reading_run_id: string | null;
+  left_out_at: string | null;
+};
+
+/** How many of a job's emails that are in stand at each reading status. */
+export type EmailReadingCounts = Record<EmailReadingStatus, number>;
+
+/**
  * How a "Leave out" or a "Put back" ended.
  *
  *   ok               the emails are marked, or were already so
@@ -177,8 +262,13 @@ export type JobEmailInGroupCursor = {
  *
  * An email that is listed stays listed: nothing here deletes a row, and the
  * database gives the server no right to. So a second search adds only what
- * is new. The one thing that can change on a row is its "left out" mark, and
- * the database lets the server change nothing else of it.
+ * is new. Two things can change on a row, its "left out" mark and its
+ * reading status, and the database lets the server change nothing else of
+ * it.
+ *
+ * The text of an email's files is in a table of its own, `job_email_files`.
+ * It is written only by `saveReading` and by a "Leave out", both through a
+ * database function.
  *
  * Company separation: every function takes the company's ID first and reaches
  * the table only through `forTenant`, which adds the company filter itself.
@@ -379,5 +469,207 @@ export class JobEmailRepository {
 
     if (error) throw toDatabaseError("job_emails list in group", error);
     return (data ?? []) as JobEmailInGroupRow[];
+  }
+
+  // -------------------------------------------------------------------------
+  // Reading: the rounds that fetch the emails that are in.
+  // -------------------------------------------------------------------------
+
+  /**
+   * The IDs of the oldest emails of a job that are in and have one reading
+   * status, at most `limit` of them. With `waiting` these are the emails a
+   * round reads next; with `failed`, the ones a "Try again" takes.
+   *
+   * It only reads. An email can change between this and `markQueued`, for
+   * example when HR leaves it out in that moment; `markQueued` looks again.
+   * `jobId` must have the form of an ID.
+   */
+  async findOldest(
+    tenantId: string,
+    jobId: string,
+    status: "waiting" | "failed",
+    limit: number,
+  ): Promise<string[]> {
+    const { data, error } = await forTenant(this.db, tenantId)
+      .select("job_emails", "id")
+      .eq("job_id", jobId)
+      .eq("reading_status", status)
+      .is("left_out_at", null)
+      .order("received_at", { ascending: true })
+      .order("id", { ascending: true })
+      .limit(limit);
+
+    if (error) throw toDatabaseError("job_emails find oldest", error);
+    return (data ?? []).map((row) => row.id as string);
+  }
+
+  /**
+   * Marks emails as queued for a round, and answers the IDs it marked. Only
+   * these may be put into the queue.
+   *
+   * An email is marked only when it still is as it was picked: of this job,
+   * in, and at the status `from`. One that HR left out since it was picked,
+   * or that another program took, is passed over. It is one statement, so an
+   * email is either marked for this round or not at all.
+   *
+   * `runId` is the round's row in `work_runs`, which must exist already. The
+   * database lets a job have one unfinished round, so no second round can be
+   * marking the same emails at this moment.
+   */
+  async markQueued(
+    tenantId: string,
+    jobId: string,
+    runId: string,
+    emailIds: string[],
+    from: "waiting" | "failed",
+  ): Promise<string[]> {
+    if (emailIds.length === 0) return [];
+
+    const { data, error } = await forTenant(this.db, tenantId)
+      .update("job_emails", {
+        reading_status: "queued",
+        reading_run_id: runId,
+        reading_error: null,
+        reading_changed_at: new Date().toISOString(),
+      })
+      .eq("job_id", jobId)
+      .eq("reading_status", from)
+      .is("left_out_at", null)
+      .in("id", emailIds)
+      .select("id");
+
+    if (error) throw toDatabaseError("job_emails mark queued", error);
+    return (data ?? []).map((row) => row.id as string);
+  }
+
+  /**
+   * What a work item needs of its email: the mailbox's ID to fetch it by,
+   * and whether it is still queued for the item's round. Null when the job
+   * has no such email. `jobId` and `emailId` must have the form of an ID.
+   */
+  async findForReading(
+    tenantId: string,
+    jobId: string,
+    emailId: string,
+  ): Promise<JobEmailForReading | null> {
+    const { data, error } = await forTenant(this.db, tenantId)
+      .select("job_emails", "id, message_id, reading_status, reading_run_id, left_out_at")
+      .eq("job_id", jobId)
+      .eq("id", emailId)
+      .maybeSingle();
+
+    if (error) throw toDatabaseError("job_emails find for reading", error);
+    return data as JobEmailForReading | null;
+  }
+
+  /**
+   * A work item is finished with its email: its files are saved and its
+   * status is set, as one step in the database.
+   *
+   * It answers `saved`, or `not_mine` when the email is not queued for this
+   * round any more: HR left it out, the round was stopped, or the item ran
+   * a second time after it had saved. Then nothing is changed, and the item
+   * must do nothing more with the email.
+   *
+   * It goes through a database function, because the look "is it still
+   * mine", the files and the status must not be split: a "Leave out" that
+   * landed between them would leave the text of a left-out email saved. The
+   * function locks the job first, as the "Leave out" functions do.
+   */
+  async saveReading(
+    tenantId: string,
+    jobId: string,
+    runId: string,
+    emailId: string,
+    ending: EmailReadingEnding,
+  ): Promise<"saved" | "not_mine"> {
+    const { data, error } = await forTenant(this.db, tenantId).call("save_job_email_reading", {
+      p_job_id: jobId,
+      p_run_id: runId,
+      p_email_id: emailId,
+      p_status: ending.status,
+      p_error: ending.status === "failed" ? ending.error : null,
+      p_files:
+        ending.status === "fetched"
+          ? ending.files.map((file) => ({
+              file_name: file.fileName,
+              file_kind: file.fileKind,
+              size_bytes: file.sizeBytes,
+              text: file.text,
+              text_cut: file.textCut,
+              no_text_reason: file.noTextReason,
+            }))
+          : [],
+    });
+
+    if (error) throw toDatabaseError("job_emails save reading", error);
+    if (data !== "saved" && data !== "not_mine") {
+      throw new Error("save_job_email_reading gave an answer that is not one of its words");
+    }
+    return data;
+  }
+
+  /**
+   * Puts the emails of a round that are still queued back to waiting, and
+   * answers how many. For a round that stops as a whole, for example because
+   * the mailbox cannot be read: its emails are not at fault, so they wait
+   * for the next round and are not marked failed.
+   *
+   * An item of the round that is still on its way finds its email no longer
+   * queued and does nothing. One statement.
+   */
+  async returnQueuedToWaiting(tenantId: string, runId: string): Promise<number> {
+    const { data, error } = await forTenant(this.db, tenantId)
+      .update("job_emails", {
+        reading_status: "waiting",
+        reading_run_id: null,
+        reading_changed_at: new Date().toISOString(),
+      })
+      .eq("reading_run_id", runId)
+      .eq("reading_status", "queued")
+      .select("id");
+
+    if (error) throw toDatabaseError("job_emails return queued to waiting", error);
+    return (data ?? []).length;
+  }
+
+  /** How many emails of a round are still queued. 0 means the round has nothing left to do. */
+  async countQueuedInRound(tenantId: string, runId: string): Promise<number> {
+    const { count, error } = await forTenant(this.db, tenantId)
+      .count("job_emails")
+      .eq("reading_run_id", runId)
+      .eq("reading_status", "queued");
+
+    if (error) throw toDatabaseError("job_emails count queued in round", error);
+    return count ?? 0;
+  }
+
+  /**
+   * How many of a job's emails that are in stand at each reading status.
+   * Left-out emails are not counted: HR took them out of the reading. One
+   * count per status, asked side by side; they only read. `jobId` must have
+   * the form of an ID.
+   */
+  async readingCounts(tenantId: string, jobId: string): Promise<EmailReadingCounts> {
+    const company = forTenant(this.db, tenantId);
+    const answers = await Promise.all(
+      EMAIL_READING_STATUSES.map((status) =>
+        company
+          .count("job_emails")
+          .eq("job_id", jobId)
+          .eq("reading_status", status)
+          .is("left_out_at", null),
+      ),
+    );
+
+    const counts = {} as EmailReadingCounts;
+    EMAIL_READING_STATUSES.forEach((status, index) => {
+      const answer = answers[index];
+      if (!answer || answer.error) {
+        throw toDatabaseError("job_emails reading counts", answer?.error ?? new Error("no answer"));
+      }
+      counts[status] = answer.count ?? 0;
+    });
+    return counts;
   }
 }

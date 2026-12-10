@@ -62,15 +62,29 @@ export {
   senderAddress,
   senderName,
 } from "./mail-search/clean-subject.js";
-export { JOB_EMAIL_SUBJECT_MAX, JobEmailRepository } from "./job-emails.repository.js";
+export {
+  EMAIL_READING_STATUSES,
+  JOB_EMAIL_FILE_TEXT_MAX,
+  JOB_EMAIL_FILES_KEPT_MAX,
+  JOB_EMAIL_SUBJECT_MAX,
+  JobEmailRepository,
+} from "./job-emails.repository.js";
 export type {
+  EmailReadingCounts,
+  EmailReadingEnding,
+  EmailReadingError,
+  EmailReadingStatus,
   JobEmailCounts,
+  JobEmailFileKind,
+  JobEmailFileNoText,
+  JobEmailForReading,
   JobEmailGroupCursor,
   JobEmailGroupRow,
   JobEmailInGroupCursor,
   JobEmailInGroupRow,
   LeaveOutResult,
   NewJobEmail,
+  NewJobEmailFile,
 } from "./job-emails.repository.js";
 export { JobCreateKeyUsedError, JobRepository } from "./jobs.repository.js";
 export type { JobRow, JobStatus, JobSummaryRow, NewJob } from "./jobs.repository.js";

@@ -10,6 +10,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
  */
 export type TenantTable =
   | "ai_calls"
+  | "job_email_files"
   | "job_emails"
   | "job_requirements"
   | "jobs"
@@ -31,6 +32,7 @@ export type TenantFunction =
   | "list_job_emails_in_group"
   | "remove_job_requirement"
   | "reopen_job_requirements"
+  | "save_job_email_reading"
   | "set_job_email_group_left_out"
   | "set_job_email_left_out"
   | "replace_job_requirements";

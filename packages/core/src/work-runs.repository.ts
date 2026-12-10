@@ -7,7 +7,13 @@ export type WorkRunKind =
   /** The AI drafts a job's requirements from its description. */
   | "requirements_draft"
   /** A job's emails are searched in the company's mailbox and listed. */
-  | "mail_search";
+  | "mail_search"
+  /**
+   * One round of reading a job's emails: up to 50 of them, one work item
+   * each. The round's row says whether the round is still going; how far
+   * each email got is on the email's own row.
+   */
+  | "cv_reading";
 
 export type WorkRunStatus = "waiting" | "running" | "done" | "failed";
 
@@ -35,7 +41,7 @@ export type WorkRunError =
   | "ai_setup"
   /** The job's requirements were confirmed already, so the list was not changed. */
   | "job_not_draft"
-  // --- the mail search ---
+  // --- the mail search, and a round of CV reading that stopped as a whole ---
   /** The company has no mailbox connected, or it was disconnected while the search ran. */
   | "mailbox_not_connected"
   /** Google no longer accepts the mailbox secret. Somebody must reconnect the mailbox. */
