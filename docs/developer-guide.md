@@ -13,10 +13,10 @@ One repo with four parts, joined by npm workspaces. One `npm install` at the rep
 
 | Part | Folder | Name | What it does today |
 |---|---|---|---|
-| Web app | `apps/web` | `@siftmerit/web` | Sign-in and sign-out, a top bar with the menu and the company name around every signed-in page, a home page at `/`, and the job screens: the list at `/jobs`, the form at `/jobs/new` and a job's pages under `/jobs/<id>`, one per step of the job, inside one frame (section 10). The first step, the requirements, is built (section 13), and so is the first half of the second, the search of the company's mailbox for a job's emails (section 14). In the first step HR lets the AI draft them, edits them on a board and confirms them (section 13). |
-| API | `services/api` | `@siftmerit/api` | Checks who is calling and which company they belong to. Addresses: `/v1/health`, `/v1/me`, `/v1/jobs` (create, list, get one; section 10), `/v1/jobs/:jobId/requirements` (the list; `POST .../draft` to start a draft; add, change and remove a requirement; `POST .../confirm` and `.../reopen`; section 13), `/v1/jobs/:jobId/emails` (a job's email list; `POST .../search` starts a mail search; section 14) and `/v1/mailbox` (the company's mailbox; section 7). Also holds the script that creates companies and users and two development commands for AI calls. |
-| Worker | `services/worker` | `@siftmerit/worker` | Keeps running, takes work items from the queue and runs them (section 9). There are two kinds: a requirements draft, which makes the product's AI call (section 13), and one page of a mail search, which reads a company's mailbox through mailsift (section 14). It also holds the script that sends the test set (section 11). |
-| Core | `packages/core` | `@siftmerit/core` | Shared code for the API and the worker: the logger, the settings loader, the database connection, the helper that keeps companies apart, the repositories for `jobs`, `job_requirements`, `job_emails`, `work_runs`, `ai_calls` and `mailbox_connections`, the AI wrapper, the requirements draft, the companies' mailboxes, the mail search and the work queues. |
+| Web app | `apps/web` | `@siftmerit/web` | Sign-in and sign-out, a top bar with the menu and the company name around every signed-in page, a home page at `/`, and the job screens: the list at `/jobs`, the form at `/jobs/new` and a job's pages under `/jobs/<id>`, one per step of the job, inside one frame (section 10). The first step, the requirements, is built (section 13), and so is the first half of the second, the search of the company's mailbox for a job's emails (section 14). In the first step HR lets the AI draft them, edits them on a board and confirms them (section 13). The third step, CV reading, has its first part: a button that starts a round, and one line that says how the reading stands (section 17). |
+| API | `services/api` | `@siftmerit/api` | Checks who is calling and which company they belong to. Addresses: `/v1/health`, `/v1/me`, `/v1/jobs` (create, list, get one; section 10), `/v1/jobs/:jobId/requirements` (the list; `POST .../draft` to start a draft; add, change and remove a requirement; `POST .../confirm` and `.../reopen`; section 13), `/v1/jobs/:jobId/emails` (a job's email list; `POST .../search` starts a mail search; section 14), `/v1/jobs/:jobId/reading` (how the reading of a job's emails stands; `POST .../start` and `.../try-again` start a round; section 17) and `/v1/mailbox` (the company's mailbox; section 7). Also holds the script that creates companies and users and two development commands for AI calls. |
+| Worker | `services/worker` | `@siftmerit/worker` | Keeps running, takes work items from the queue and runs them (section 9). There are three kinds: a requirements draft, which makes the product's AI call (section 13), one page of a mail search, which reads a company's mailbox through mailsift (section 14), and one email of a reading round, which fetches the email and saves the text of its files (section 17). It also holds the script that sends the test set (section 11). |
+| Core | `packages/core` | `@siftmerit/core` | Shared code for the API and the worker: the logger, the settings loader, the database connection, the helper that keeps companies apart, the repositories for `jobs`, `job_requirements`, `job_emails`, `work_runs`, `ai_calls` and `mailbox_connections`, the AI wrapper, the requirements draft, the companies' mailboxes with their speed guard, the mail search, the first step of CV reading and the work queues. |
 
 How they talk today:
 
@@ -30,7 +30,7 @@ API  --->  Redis                                adds a work item to the queue
 Worker  --->  Redis                             takes work items out and runs them
 Worker  --->  Supabase                          saves the status of each run, and the work's results
 Worker  --->  OpenAI                            the AI calls, through the wrapper in core
-API, Worker  --->  mailsift  --->  Gmail        mail, read only: the API tests a connection, the worker searches
+API, Worker  --->  mailsift  --->  Gmail        mail, read only: the API tests a connection, the worker searches and fetches
 ```
 
 The API and the worker never talk to each other directly; the queue in Redis sits between them (section 9). Only the worker calls the AI model, always through the wrapper in core (section 12); the API never does. Mail is read only through mailsift, a separate small server, and only through one door in core (section 7): the API uses it to connect and test a company's mailbox, the worker to search it. The browser never reads the database: Supabase gives it a sign-in token, and every piece of data comes from the API.
@@ -42,7 +42,7 @@ Run from the repo root, each in its own terminal.
 | Command | What it starts |
 |---|---|
 | `npm run dev:api` | The API on port 4100. Health check: `http://localhost:4100/v1/health`. It does not start without the Supabase settings and the mailbox settings. |
-| `npm run dev:worker` | The worker. It listens to the queues, runs work items and saves their status. Redis must be running, and `OPENAI_API_KEY` and the mailbox settings must be set. For a mail search mailsift must be running too, in its own terminal, from its own folder: `npm run dev:env -- --http`. |
+| `npm run dev:worker` | The worker. It listens to the queues, runs work items and saves their status. Redis must be running, and `OPENAI_API_KEY` and the mailbox settings must be set. For a mail search and for CV reading mailsift must be running too, in its own terminal, from its own folder: `npm run dev:env -- --http`. |
 | `npm run dev:web` | The web app on `http://localhost:3100`. |
 | `npm run typecheck` | The type check for all four parts. It must pass after every task. |
 | `npm run lint` | ESLint for the web app, with the Next.js rules. A warning fails it. It must pass after every task. |
@@ -98,8 +98,10 @@ Core is a workspace package: a folder in the repo that the API and the worker im
 - `forTenant(db, tenantId)` (`src/tenant-db.ts`): the one door to a company's rows. It adds the company filter by itself, and hands the company to a database function. See section 8.
 - `JobRepository` (`src/jobs.repository.ts`): the only code that touches the `jobs` table. See section 10.
 - `JobRequirementRepository` (`src/job-requirements.repository.ts`): the only code that touches the `job_requirements` table. See section 13.
-- `JobEmailRepository` (`src/job-emails.repository.ts`): the only code that touches the `job_emails` table. It adds, counts and reads the list, and changes one thing only: the mark "left out", through two database functions. It never deletes. See sections 14 to 16.
+- `JobEmailRepository` (`src/job-emails.repository.ts`): the only code that touches the `job_emails` table. It adds, counts and reads the list, and changes two things only: the mark "left out", through two database functions, and the reading status. It never deletes an email. The text of an email's files, in `job_email_files`, is written through it too, by one database function. See sections 14 to 17.
 - The mail search (`src/mail-search/search-page.ts`): `searchMailPage`, which asks the mailbox for one page of a job's emails and saves them; `mailSearchStart`, the first day a search asks for; and the limits of a search as named numbers. See section 14.
+- CV reading (`src/cv-reading/`): `fetchJobEmail`, which fetches one email of a round and saves the text of its files; `closeReadingRoundIfDone` and `stopReadingRound`, which end a round; and the numbers of a round. The rule "this is a PDF or Word file" is `cvFileKind` in `src/mail-search/cv-files.ts`, used by the search and the reading. See section 17.
+- The speed guard (`src/mailbox/mail-speed.ts`): `createMailSpeedGuard`, a counter in Redis that keeps the reading of one company's mailbox under Gmail's limit, and what a call costs in Gmail's units. See section 17.
 - `draftRequirements` and `checkDraft` (`src/requirements/draft.ts`): the instructions, the check by code and the function that drafts one job's requirements. See section 13.
 - `WorkRunRepository` (`src/work-runs.repository.ts`): the only code that touches the `work_runs` table. See section 9.
 - `AiCallRepository` (`src/ai-calls.repository.ts`): the only code that touches the cost log table `ai_calls`. See section 12.
@@ -107,14 +109,14 @@ Core is a workspace package: a folder in the repo that the API and the worker im
 - The companies' mailboxes (`src/mailbox/`): `createCompanyMailboxes`, the one door to a company's mail, which is the mailsift client with the company's stored secret plugged in; `MailboxError`, `MailboxNotConnectedError` and `MailboxChangedError`; and `mailboxEnvShape`, the five mailbox settings. See section 7.
 - `MailboxConnectionRepository` (`src/mailbox-connections.repository.ts`): the only code that touches the `mailbox_connections` table. See section 7.
 - The secret encryption (`src/secret-encryption.ts`): `encryptSecret` and `decryptSecret`. See section 7.
-- The work queues (`src/queue.ts`): the general class `WorkQueue`; for each of the two queues its name, the shape of its work item, the adding side (`RequirementsQueue`, `MailSearchQueue`) and the running side for the worker (`createRequirementsWorker`, `createMailSearchWorker`); `NoMoreTriesError`, `isFinalFailure` and `isWorkerLost`; and `createQueueTroubleLogger`. See section 9.
+- The work queues (`src/queue.ts`): the general class `WorkQueue`; for each of the three queues its name, the shape of its work item, the adding side (`RequirementsQueue`, `MailSearchQueue`, `CvReadingQueue`) and the running side for the worker (`createRequirementsWorker`, `createMailSearchWorker`, `createCvReadingWorker`); `putAside` and `PutAsideError`, for an item that steps aside without using a try; `NoMoreTriesError`, `isFinalFailure` and `isWorkerLost`; and `createQueueTroubleLogger`. See section 9.
 
 **Traps**
 
 - Production needs JavaScript. A service's own `tsc` build does not write core's JavaScript, so the production build must compile core too. This is an open point for task 53.
 - The web app does not use core. Core holds server-only code.
 - **The two database settings are not in the shared settings.** The script that sends the test set uses the shared settings too and needs no database, so it would stop without Supabase settings it never uses.
-- `bullmq` and `ioredis` are listed in core's `package.json` only. The API and the worker reach them through core, so there is one version in one place.
+- `bullmq` and `ioredis` are listed in core's `package.json` only. The API and the worker reach them through core, so there is one version in one place. `ioredis` is used directly in one file, the speed guard; everything else reaches Redis through BullMQ.
 - A type error inside core is reported by the type check of the API and the worker as well, because they read core's source.
 
 ## 4. API (`services/api`)
@@ -189,9 +191,10 @@ A browser hides an answer from a page on another address unless the answering si
 The worker loads its settings, builds the logger with `service: "worker"` and starts listening to its queues, with one listener per queue. That listening is what keeps the program running. It has no web address; nothing calls it. It only takes work items out of Redis.
 
 - `src/index.ts` starts the listeners, puts the same three listeners on each through one function, `watch` (connected, connection trouble, a failed try), and handles the stop signals.
-- `src/handlers/` holds one file per kind of work. A handler is the work itself: `requirements.handler.ts` and `mail-search.handler.ts`.
+- `src/handlers/` holds one file per kind of work. A handler is the work itself: `requirements.handler.ts`, `mail-search.handler.ts` and `cv-reading.handler.ts`.
 - It builds one AI caller at start and hands it to the handlers that make AI calls. So it reads the AI settings and does not start without `OPENAI_API_KEY`.
-- It builds the companies' mailboxes at start too (section 7), for the mail search. So it reads the mailbox settings and does not start without them. Nothing is asked of Google or mailsift at start.
+- It builds the companies' mailboxes at start too (section 7), once, for the mail search and the CV reading, so a company has one pass in the program. So it reads the mailbox settings and does not start without them. Nothing is asked of Google or mailsift at start.
+- It builds one speed guard at start (section 17) and hands it to both handlers that read mail, so the search and the reading of one mailbox share one count.
 - It also builds the adding side of the `mail-search` queue: the item of one page of a search queues the item of the next page.
 
 How an item is run, the clean stop and the traps are in section 9.
@@ -584,12 +587,15 @@ One run can have one work item or many. Reading 200 CVs will be one run with abo
 
 **What HR sees is always read from Postgres, never from Redis.**
 
-There are two queues.
+There are three queues.
 
 | Queue | An item is | Tries | At the same time |
 |---|---|---|---|
 | `requirements` | One requirements draft for one job (section 13) | 3, waits of 2 and 4 seconds | 5 |
 | `mail-search` | One page of one mail search for one job (section 14) | 3, waits of 5 and 10 seconds | 5 |
+| `cv-reading` | One email of one reading round of one job (section 17) | 3, waits of 5 and 10 seconds | 10 |
+
+"At the same time" counts for the whole queue, not per company: one worker program runs 10 reading items whichever company they belong to, and the queue hands them out in the order they arrived. A second worker program started beside the first gives 20. That one company's many items stand in front of another's is an open point for task 30.
 
 Each kind of work gets its own queue, because a queue hands out its items in the order they arrived and has its own setting for how many run at the same time. A draft that HR is watching must not wait behind hundreds of CVs.
 
@@ -606,6 +612,9 @@ A handler never sends the queue a message. The signal is how the function ends, 
 | Returns | Marks the item completed. It is never run again |
 | Throws an ordinary error | Counts one failed try. If tries are left, the item is kept aside for the wait and handed out again; if none are left, it is failed |
 | Throws a `NoMoreTriesError` | Fails the item at once, whatever number of tries is left |
+| Calls `putAside(item, token, waitMs)`, which throws a `PutAsideError` | Keeps the item aside for the wait and hands it out again. It is not a try: the item keeps every try it has left, however often it is put aside (tried on 2026-12-10), and it holds no place among the items run side by side while it waits |
+
+`putAside` is for an item that cannot do its work at this moment through no fault of its own: the mailbox's allowance for the minute is used up (section 17). `token` is the second thing BullMQ hands a handler, the proof that this worker holds the item. A handler that catches errors must let a `PutAsideError` through untouched, or the item would be marked failed for waiting.
 
 `NoMoreTriesError` is BullMQ's own `UnrecoverableError`, passed on by core under a name that says what it is for. A handler uses it when a second try cannot help or would cost money for nothing.
 
@@ -635,6 +644,8 @@ A mail search is the first run with more than one item: one item per page of mai
 - **"Mark running" does not compare try numbers** (`markItemRunning`). Each item counts its tries from 1, so the first try of page 2 would look older than a second try of page 1. `attempt` on the row is the try of the item that runs now.
 
 Every one of these calls changes the row, so its `updated_at` moves on. That is how a run that is still working is told from one that is stuck.
+
+A reading round is the other form: many items side by side, all queued by the API in one call (`addMany`, BullMQ's `addBulk`). There the run's row only says whether the round is still going, and how far each email got is on the email's own row. See section 17.
 
 ### The status of a run
 
@@ -681,6 +692,8 @@ They were first seen with the demo of tasks 9 and 10, which had one button for e
 
 If a worker dies and no worker ever comes back, nothing updates the row, and it says `running` for ever. With the duplicate rule that would also block the job's next run. So before a new run is added, the API closes that job's unfinished runs of the same kind that have not changed for 5 minutes: `failed`, with the error `timed_out`. The 5 minutes are the same for a requirements draft and a mail search, each as its own named number.
 
+A reading round is the exception: nothing closes it (section 17).
+
 This only happens when someone starts a new run: HR's click on "Try again" does the cleaning. A work item of the closed run that wakes up later finds its run closed and does nothing. A check that runs by itself is an open point for task 46, the first work that starts without a click.
 
 ### Who learns that a try failed
@@ -689,12 +702,13 @@ The worker's `failed` event fires after **every** failed try, not only the last.
 
 - After an ordinary failed try, the handler has already updated the row.
 - When the queue gave up, no handler ran. The `failed` listener in the worker's `index.ts` is the only place that learns of it, so it marks the row `failed`.
+- What "failed for good" means in Postgres is a rule per queue, handed to `watch`. For a draft and a search page it fails the run: one item is the whole work, or the link every later item hangs on. For a reading round it fails the item's own email and never the round, because one bad email must not fail the other 49.
 
 ### The rules an item follows
 
 - **IDs only.** An item holds its run's ID, the company ID and the API's request ID, never names or text. It is saved in Redis and its fields are written to the logs. This is a rule for all code in `CLAUDE.md`. One thing travels beside the IDs: the item of a mail search page carries its page number and Gmail's mark for that page, a random code made by Gmail that holds no email text, name or contact detail.
 - **The company ID comes from the signed-in user,** never from the request.
-- **The shape is defined once per queue,** as a zod shape in core (`requirementsWorkItemSchema`, `mailSearchWorkItemSchema`). The API builds an item from it and the worker checks every item against it before running it, because an item comes from Redis, not from our own memory.
+- **The shape is defined once per queue,** as a zod shape in core (`requirementsWorkItemSchema`, `mailSearchWorkItemSchema`, `cvReadingWorkItemSchema`). The API builds an item from it and the worker checks every item against it before running it, because an item comes from Redis, not from our own memory.
 - **Every log line about an item carries four IDs:** the work item ID, the run ID, the request ID and the company ID. The request ID is the one the API logged for the click.
 - **Finished items are cleaned up in Redis.** The last 1,000 done and 5,000 failed are kept.
 
@@ -828,17 +842,17 @@ A job is worked on in steps: Job, Requirements, Applications, CV reading, Candid
 /jobs/<id>/details       the "Job" step: the description and the subject words
 /jobs/<id>/requirements  step 1 (section 13)
 /jobs/<id>/applications  step 2: the mailbox search, the list and leaving emails out (sections 14 to 16)
-/jobs/<id>/reading       step 3, not built yet
+/jobs/<id>/reading       step 3: its first part, the button that starts a round (section 17)
 /jobs/<id>/candidates    step 4, not built yet
 ```
 
-- **The steps are written once,** in `src/lib/job-steps.ts`: name, address, who does the work, what the step is for, and which step a job is at. That follows from two things the frame knows of a job, its status and how many of its listed emails are in (`emailsIn`): a draft is at Requirements, an open job at Applications, and an open job with at least one email that is in at CV reading. `stepJobIsAt` says that, and `stepJobOpensOn` says where a job opens: on the same step, except that a job at CV reading still opens on Applications, because CV reading is not built. The task that builds it removes that exception. A task that builds a step adds its page and, if needed, its rule there.
+- **The steps are written once,** in `src/lib/job-steps.ts`: name, address, who does the work, what the step is for, and which step a job is at. That follows from two things the frame knows of a job, its status and how many of its listed emails are in (`emailsIn`): a draft is at Requirements, an open job at Applications, and an open job with at least one email that is in at CV reading. `stepJobIsAt` says that, and `stepJobOpensOn` says where a job opens: on the same step, except that a job at CV reading still opens on Applications, because CV reading has only its button so far (section 17). The task that builds its page removes that exception. A task that builds a step adds its page and, if needed, its rule there.
 - **The frame** (`[jobId]/layout.tsx` and `job-frame.tsx`) loads the job once and shares it with every step through `useJob()`. Moving between steps does not load the job again. It shows the title, the status and the row of steps. A step tells the frame what it changed: `setJobState` after the requirements were confirmed or opened again, `setEmailsIn` after a mail search ended or an email was left out.
 - **Each step loads its own data when it is opened.** A step that is not on the screen calls nothing.
 - **The row of steps** (`job-path.tsx`) shows what is done (a tick), which step the job is at (a purple number) and what is locked. Done steps and the job's own step are links. The step on the screen has a soft ring around its marker and a dark, heavy name.
 - **The bar at the bottom** (`step-bar.tsx`) is fixed to the bottom of the window. Left: "Back". Middle: one line, a count or the reason the button is off. Right: the step's own action, named for what it does ("Confirm requirements"), or "Next" on a step that is already done. A step that has no action of its own and is left with a plain "Next", which is Applications, hands the bar `nextOff`: "Next" is then always drawn, and switched off while the way on is not open, with the reason in the middle. Every step puts the bar at the end of its content and hands it its action; the bar works out "Back" and "Next" itself.
 - **Four rules.** The button says what it does, because finishing a step changes the job. "Back" only looks and never undoes. Opening a job lands on the step it is at (with the one exception above). The step is part of the address, so a reload stays on it and the browser's back button works.
-- **A step with no screen yet** shows `step-placeholder.tsx`: what the step will do, and either what unlocks it or that it is not built. A step that is built shows the same placeholder while it is locked: the Applications page of a job whose requirements are not confirmed.
+- **A step with no screen yet** shows `step-placeholder.tsx`: what the step will do, and either what unlocks it or that it is not built. A step that is built in part hands the placeholder two things for when it is open: a sentence that says what works already, and the note and the action of the bar. CV reading does that. A step that is built shows the same placeholder while it is locked: the Applications page of a job whose requirements are not confirmed.
 
 ### Traps
 
@@ -1196,11 +1210,11 @@ Two columns on other tables belong to the search: `jobs.mailbox_address` (the ma
 | Subject | `subject_any`: the job's subject phrases | One search for all phrases (section 7) |
 | From | One day before the job's posting date, and never further back than 364 days from today | Gmail reads a plain date as midnight in America, so "from the posting date" would lose that morning; mailsift refuses more than 365 days |
 | Files | `attachment_types: pdf, docx` | An applicant sends the CV as a PDF or a Word file. An email with a `.doc`, only a link, or no file is not listed |
-| Page | 100 emails, newest first | The most mailsift gives. Our code sorts by `received_at` when it reads the rows |
+| Page | 50 emails, newest first | mailsift would give up to 100, but it reads every email of a page at Gmail, and a page of 100 costs about a mailbox's whole allowance for one minute. 50 is about half, so the speed guard can fit a page in (section 17; it was 100 until task 26). Our code sorts by `received_at` when it reads the rows |
 
 Spam and Trash are never searched (mailsift's own rule), and the page tells HR so.
 
-The limits are named numbers in `search-page.ts`: `MAIL_SEARCH_PAGE_SIZE` (100), `MAIL_SEARCH_MAX_PAGES` (10, so 1,000 emails a search), `MAIL_SEARCH_MAX_DAYS_BACK` (364) and `MAIL_SEARCH_STALE_AFTER_MS` (5 minutes). All are starting values.
+The limits are named numbers in `search-page.ts`: `MAIL_SEARCH_PAGE_SIZE` (50), `MAIL_SEARCH_MAX_PAGES` (20, so 1,000 emails a search), `MAIL_SEARCH_MAX_DAYS_BACK` (364) and `MAIL_SEARCH_STALE_AFTER_MS` (5 minutes). All are starting values.
 
 ### The addresses
 
@@ -1238,7 +1252,7 @@ Every click that starts a search ("Search mailbox", "Try again", "Search again")
 | The run | When | What HR sees |
 |---|---|---|
 | `done` | The last page was saved | A green "Searched", the total and the time, "Search again" |
-| `done`, note `list_capped` | Page 10 had a next page | The same, and "More than 1,000 emails match. Only the newest 1,000 of this search are listed" |
+| `done`, note `list_capped` | Page 20 had a next page | The same, and "More than 1,000 emails match. Only the newest 1,000 of this search are listed" |
 | `failed`, `mailbox_unreachable` | mailsift or Google did not answer on three tries, or Gmail said "slow down" on each | "Your mailbox could not be reached", "Try again" |
 | `failed`, `mailbox_access_ended` | Google no longer accepts the secret. Not tried again | A sentence that says to reconnect. The row in `mailbox_connections` is marked too, so the page then shows "Access ended" |
 | `failed`, `mailbox_not_connected` | The mailbox was disconnected while the search ran | "Connect your mailbox first" |
@@ -1284,7 +1298,7 @@ Two columns, like the mailbox section of Settings. Left, always the same: the ma
 ### Traps
 
 - **The posting date on the page is not the first day asked of Gmail.** The search starts one day earlier, so an email of the day before the posting date can be in the list.
-- **A page of 100 emails is 101 calls to Gmail,** because mailsift reads each email to build the list. A search of 1,000 emails takes a minute or two.
+- **A page of 50 emails is 51 calls to Gmail,** because mailsift reads each email to build the list: about 3,005 of Gmail's units. Before a page asks the mailbox it asks the speed guard for that many, and steps aside for some seconds when the mailbox's allowance for the minute is used up, for example by a reading round; after the page the count is put right for a page that held fewer emails (section 17). A search of 1,000 emails is 20 pages and about 60,000 units, so under the budget of 4,800 units a minute it takes about 13 minutes; before the speed guard it would have asked Gmail for five times its allowance.
 - **A total of 0 with no error can mean the table is missing.** A count through the Supabase library on a table that does not exist came back empty with no error (section 9). The SQL file `20261208120000_job_emails.sql` must be applied.
 - **mailsift must be restarted after its code changes.** With the old code every search fails with `mailbox_setup`, because the answers lack `received_at`.
 - **An email deleted in Gmail after it was listed keeps its row.** The task that fetches emails gives it "not found" as its reason.
@@ -1420,6 +1434,8 @@ No AI is used. "Leave out" deletes nothing.
 
 They were made by the SQL file `20261209150000_job_email_leave_out.sql`; the two click functions stand as they are now in `20261209160000_job_email_left_out_whole_line.sql`, which changed their "forget" step. Each is a function because its steps must happen together or not at all, and our code sends the database one statement per request (section 8). Each starts the same way: it locks the job's row. So a click and a search page that is saving wait for each other, and the second one sees what the first one did.
 
+Since task 26 the two click functions stand as they are in `20261210120000_job_email_reading.sql`, which added one thing to "Leave out": an email that is midway in its reading has its work undone (section 17).
+
 **`add_job_emails(p_tenant_id, p_job_id, p_emails)`** saves a page of a search.
 
 1. Lock the job's row.
@@ -1501,7 +1517,6 @@ The frame around the steps knows the number as `job.emailsIn`. It gets it with t
 
 ### Traps
 
-- **Until the SQL file `20261209160000_job_email_left_out_whole_line.sql` is applied, the old "forget" rule runs:** a line with some emails back in keeps its subject remembered until every one of its left-out emails is back in.
 - **"Put back" on a line also brings back an email HR had left out singly,** such as the same CV sent twice. That was the user's choice, for a simple rule.
 - **A reload in the middle of a job's first search shows CV reading as open** for some seconds: the job's answer does not know that a search is running. "Next" on the Applications page stays off.
 - **The sentence about the newest search is counted when the page is loaded.** It stays after HR put those emails back, until the next load.
@@ -1510,4 +1525,152 @@ The frame around the steps knows the number as `job.emailsIn`. It gets it with t
 - **`npm test` does not cover the functions.** They were checked with 61 checks, and the changed rule with 41 more, on an in-memory Postgres (PGlite) in a scratch folder, which is not the version Supabase runs. A test in the repo is an open point.
 - **`countForJob` in the repository and `insertNew` in `forTenant` have no caller any more.** They were left in place.
 - **When the cleaning rule changes,** the remembered subjects must be cleaned again together with the rows (section 15).
-- **What "Leave out" does on an email that was already read** is not decided. Nothing is read yet.
+- **What "Leave out" does once reading has started** is in section 17: a midway email is undone, a finished one only hidden.
+
+## 17. CV reading: fetching the emails
+
+Step 3 of a job, as far as it is built (task 26). HR clicks "Start reading", and the product reads the emails that are in, 50 at a time, oldest first. Today "reading" is one step: fetch each email from the mailbox and save the text of its PDF and Word files. No AI reads anything yet, no candidate is made, and the step has no page of its own, only its button.
+
+### The idea
+
+- **One click, one round, one work item per email.** A round is a row in `work_runs` (kind `cv_reading`) and up to 50 items in the queue `cv-reading`. The worker runs 10 at a time.
+- **An item takes its email the whole way by itself.** Today that is "fetch and save the text"; tasks 27 to 33 add their steps to the same item (the free checks, masking, the AI call). Every step saves before the next one starts, so a second try goes on from the saved step. There is no "fetch all first, then read all", and no second queue.
+- **The click asks nothing of Gmail.** The round is picked from our own list, `job_emails`, and every item fetches its own email. So the click answers at once, and no email text travels through the queue.
+- **Text only.** From an email the product keeps the text of its PDF and Word files, each file on its own row. It keeps no file and not the email's own message. HR opens the original through the "Gmail" link.
+- **A job reads one round at a time.**
+
+### The reading status of an email
+
+A column on the email's own row, `job_emails.reading_status`:
+
+| Status | Means | What happens next |
+|---|---|---|
+| `waiting` | Not read yet. Every email starts here | The next round picks the oldest of these that are in |
+| `queued` | Picked by a round; its item is in the queue or running | Its item moves it on |
+| `fetched` | The text of its files is saved | Tasks 27 to 33 carry it on |
+| `failed` | Its item failed on all three tries; `reading_error` says why in a fixed word | Not picked by a round again. HR tries it again |
+| `not_in_mailbox` | The email was gone from the mailbox when its item asked | Nothing: a result, not a failure |
+
+**Midway** means queued, fetched or failed: work was started, and the product is not finished with the email. **Finished** means the product has its result, whatever it is; so far that is only `not_in_mailbox`, and later tasks add theirs (a candidate, not a CV, could not be read, skipped). The number HR will see, "Read 5 of 5", counts the finished emails. So after task 26 alone nothing counts as read yet, and the bar says "Fetched 22 of 22".
+
+`reading_run_id` names the round that picked the email last. A waiting email has none.
+
+### The pieces
+
+| What | Where | Its job |
+|---|---|---|
+| `job_emails` reading columns, `job_email_files`, `save_job_email_reading`, the two "Leave out" functions | `supabase/migrations/20261210120000_job_email_reading.sql` | The status, the table of texts, the one new function, and the undo in "Leave out" |
+| `JobEmailRepository` | `packages/core/src/job-emails.repository.ts` | `findOldest`, `markQueued`, `findForReading`, `saveReading`, `returnQueuedToWaiting`, `countQueuedInRound`, `readingCounts` |
+| `fetchJobEmail`, `filesToKeep` | `packages/core/src/cv-reading/fetch-email.ts` | One email: look whether it is still to be read, ask the mailbox, tidy, save |
+| `closeReadingRoundIfDone`, `stopReadingRound`, the round's numbers | `packages/core/src/cv-reading/round.ts` | Ending a round |
+| `cvFileKind` | `packages/core/src/mail-search/cv-files.ts` | "This is a PDF or Word file", for the search and the reading |
+| `getEmail` | `packages/core/src/mailbox/mailsift-client.ts`, `company-mailboxes.ts` | One email with its files as text, through mailsift's `get_email` |
+| `createMailSpeedGuard` | `packages/core/src/mailbox/mail-speed.ts` | The counter in Redis |
+| `CvReadingQueue`, `createCvReadingWorker`, `putAside` | `packages/core/src/queue.ts` | The queue, and stepping aside |
+| `runCvReadingWorkItem` | `services/worker/src/handlers/cv-reading.handler.ts` | One try of one email |
+| `JobReadingService`, controller, routes | `services/api/src/services/job-reading.service.ts` and beside it | The rules of a click |
+| `JobReadingStep` | `apps/web/src/components/job-reading.tsx` | The button, its line, the asking |
+
+### The addresses
+
+| Address | Does |
+|---|---|
+| `GET /v1/jobs/:jobId/reading` | The counts of the emails that are in, by status, and the job's newest round: `running`, `stopped`, `done` or `failed` with a reason |
+| `POST /v1/jobs/:jobId/reading/start` | Starts a round of the oldest waiting emails. 202 when started. 200 with `started: false` and a reason when not: `round_running`, `round_stopped` or `nothing_to_read` |
+| `POST /v1/jobs/:jobId/reading/try-again` | The same for failed emails: the one named by `emailId`, or all. It has no button yet |
+
+All three answer with counts and a round's state, never an email's subject, sender or text. 409 when the job is not open, no mailbox is connected, its access has ended or it is another mailbox than the job's; 503 when the queue cannot be reached.
+
+### The path of one click
+
+1. The browser sends `POST /v1/jobs/<id>/reading/start`.
+2. The API checks the job and the mailbox, and that no round of the job is unfinished.
+3. It reads the IDs of the 50 oldest emails that are in and waiting (`findOldest`).
+4. It saves the round's row in `work_runs`. The database allows a job one unfinished round, so of two clicks at the same moment one is refused.
+5. It marks the emails queued with one statement that looks again at "in" and "waiting" (`markQueued`). Only the emails that statement marked are read: one HR left out a moment ago is passed over.
+6. It queues one item per marked email in one call, each under the ID `<round ID>-<email ID>`, and answers 202.
+7. The worker takes an item and marks the round as moving (`markItemRunning`).
+8. `fetchJobEmail` reads the email's row. If it is not queued for this round any more, the item ends: nothing is asked of Gmail.
+9. It checks that the job is open and the connected mailbox is the job's. Then the item asks the speed guard for room, and steps aside when there is none.
+10. It asks mailsift for the email with its files as text, keeps the PDF and Word files, and calls `save_job_email_reading`: the files' rows and the status `fetched`, as one step.
+11. The item looks whether any email of the round is still queued, and marks the round done when none is.
+12. The page asks `GET .../reading` every 3 seconds while the round runs.
+
+Steps 3 to 6 are plain statements, not a database function. Yesterday's reason for one step was two clicks picking the same 50; since the round is a row in `work_runs`, the rule of step 4 covers that.
+
+### What an item does with what it finds
+
+| It finds | It does |
+|---|---|
+| The text of the files | Saves them; the email is `fetched` |
+| The email is gone from the mailbox (`not_found`) | Saves `not_in_mailbox`. No second try |
+| The mailbox cannot be read at all: disconnected, another mailbox, access ended (`reconnect_needed`), our own keys refused | Stops the round: its queued emails go back to waiting, none is failed, and the round is `failed` with the mailbox's word. The emails are not at fault |
+| The job is not open any more | Stops the round the same way, with `job_not_open` |
+| mailsift or Google did not answer, Gmail said "slow down", a pass was refused | Throws; the queue tries again after 5 and then 10 seconds. After the third try the email is `failed` with `mailbox_unreachable` |
+| mailsift refused the question for this email, or answered in an unknown form | The email is `failed` with `fetch_refused` at once |
+| A file came back as "could not be read" (`PARSE_FAILED`) | Not believed at once: the try counts as failed, and only on the last try is the file saved as `broken`. mailsift says the same word for a download from Gmail that failed |
+| The email is not queued for this round any more | Nothing |
+
+A failed email never fails the round. The other emails go on, and the round ends when none is queued.
+
+### What is kept of a file
+
+`filesToKeep` turns mailsift's files into rows. A file counts when its kind or the end of its name says PDF or `.docx`; when the two disagree, the mailbox's kind wins. A picture in a signature gets no row. At most 10 files of an email are kept.
+
+| mailsift says | The row gets |
+|---|---|
+| Text | The text, with the one character Postgres cannot store removed, and `text_cut` when mailsift cut it at 100,000 characters |
+| Only spaces and line breaks | No text, `no_text` |
+| `NO_TEXT_LAYER`, a scanned page | No text, `no_text` |
+| `PARSE_FAILED`, on the last try | No text, `broken` |
+| `ATTACHMENT_UNSUPPORTED` and the file is over 10 MB | No text, `too_big` |
+| `ATTACHMENT_UNSUPPORTED` otherwise, a `.pdf` name on something that is no PDF | No text, `broken` |
+
+An email with no PDF or Word file is `fetched` with no row. What that means is task 27's to decide.
+
+### One function, and why only one
+
+`save_job_email_reading` looks whether the email is still queued for the item's round, deletes the files an earlier fetch left, saves the new ones and sets the status. It locks the job's row first, as the "Leave out" functions do. As separate statements a "Leave out" click could land between the files and the status, and the text of an email HR had just left out would stay saved. It answers `saved` or `not_mine`, and a second run of the same item gets `not_mine`.
+
+Everything else about a round is code. That costs one thing: a program that dies between two statements can leave a round that says "running" with no queued email. The API closes such a round at the next start, or the next look at the job's reading, once it is older than a minute (`closeRoundLeftEmpty`); a round that is just being started has no queued email for a moment, which is why the minute.
+
+### "Leave out" once reading has started
+
+One rule, by how far the email got:
+
+- **A midway email is undone.** Its rows in `job_email_files` are deleted and it waits again, exactly like an email left out before any reading. Its item, if one is still on its way, finds it no longer queued and saves nothing. "Put back" makes it a waiting email, and the next round picks it.
+- **A finished email is only hidden.** Nothing of it is deleted, and "Put back" shows it again with the same result, at no cost.
+
+The counts on the reading step are of the emails that are in, so a left-out email leaves them.
+
+### A round that stopped moving
+
+A round whose row has not changed for 5 minutes shows as `stopped`: the worker is away. HR gets a plain message, and no new round can be started. Nothing closes such a round. When the worker is back it finds the round's items in the queue and goes on, each email from its saved step. A round whose items are gone from Redis can never go on and keeps the job's reading locked; that is an open point for task 46, and until then a repair by hand in the database.
+
+### The speed guard
+
+Gmail gives a mailbox 6,000 units a minute: listing costs 5, reading an email in full 60, downloading a file 20. Over the limit it refuses the call, and mailsift passes that on as "the pass is not valid". So we count ourselves, in Redis, where every program that reads mail sees the same number.
+
+- **The notebook.** One hash per company, `siftmerit:mail-units:<company ID>`. A field is a second in which a mail call was made, its value the units used in that second. A second with no call has no field. The hash is forgotten two minutes after its last line.
+- **Before a call** (`take`) one small script adds up the lines of the last 61 seconds, throws older ones away, and writes the call's units on the line of this second only when the sum stays under the budget, 4,800. Redis runs the script as a whole, so two programs cannot both take the last room. 61 and not 60, because a line stands for a whole second.
+- **No room:** the item is put aside for 4 to 7 seconds, chosen at random, and asks again. That uses up no try.
+- **After a call** (`correct`) the count is put right on the same line. An email is counted as 100 before its fetch, the email and two files, and costs 60 plus 20 for every file it really had. A search page is counted as a full page of 50 and costs 5 plus 60 for every email it held.
+
+A round of 50 one-file emails is 4,000 units and never waits. The next round started at once waits until the first one's lines are a minute old.
+
+### The button
+
+`JobReadingStep` keeps the placeholder's text and puts a button and one line into the bar. The button says "Start reading" the first time and "Read the next 12" after that. It is off while nothing waits or a round is unfinished. While a round runs the page asks for the state every 3 seconds, and that asking always ends: the round is done or failed; the API says it stopped; the page is left; the sign-in ended or the job is gone; or 10 minutes have passed, with a line that says to reload.
+
+### Traps
+
+- **"Read" is not "fetched".** After task 26 an email ends at `fetched`, which is midway. The rule "a finished email is only hidden" has one case today, `not_in_mailbox`; the tasks that add a finished result must add it to the two "Leave out" functions' list of what is midway and what is not.
+- **mailsift hides Gmail's "too fast".** Every 403 becomes "the pass is not valid", and a failed download becomes `PARSE_FAILED`. With the speed guard both are rare. Changing mailsift is an open point in `docs/decisions.md`.
+- **The message text of an email reaches mailsift's answer cut to one character** (`max_chars: 1`), because mailsift cannot leave it out. The check of the answer drops it.
+- **An item's ID holds its round.** BullMQ goes on knowing the ID of an item that failed, so under the email's ID alone a "Try again" would queue nothing (tried on 2026-12-10).
+- **The speed guard counts by company, not by mailbox address.** Two companies on one mailbox would each count alone. Not tried.
+- **A call that failed keeps its units.** The count errs to the safe side.
+- **The saved text has a line break at the end of every line of the page,** also inside a sentence. The proof-line check of task 33 must treat a line break like a space.
+- **`npm test` covers none of this.** The SQL file was checked with 94 checks on an in-memory Postgres (PGlite, not the version Supabase runs), the counter with 26 on the local Redis, and the handlers and the API's rules with 104 and 43 against stand-ins, all in a scratch folder.
+- **The first round of the test job** fetched 22 emails in about 25 seconds: 21 at once, and one whose broken file was tried three times.
+

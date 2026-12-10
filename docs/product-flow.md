@@ -66,17 +66,21 @@ Changed on 2026-11-17. Before that, every saved candidate was checked against ev
 ### Step 4: Emails are found, and HR leaves out what does not belong (no AI)
 1. HR clicks "Search mailbox" on the job's Applications page. Code then lists the emails in the date range that carry a PDF or Word (`.docx`) file and whose subject **contains** the words of one of the job's subject phrases. It is not an exact match. Only light details are kept: the subject, the sender, the time the mailbox received the email and the names of its PDF and Word files. No bodies, no attachments. An email with an old `.doc` file, only a link to a CV, or no file is not listed. The search starts one day before the posting date, so that nothing of the posting day is lost in any time zone. Spam is not searched, and the page tells HR to look there.
 2. The page lists the emails found. Emails with the same subject are shown as one line with a count, for example "Application for Accountant (64)", which opens to show its emails; an email whose subject no other email has is a line of its own. "The same" ignores capitals, extra spaces, "Re:" and "Fwd:" in front, and the sender's own name after the last dash or colon. Every email shows its sender, the sender's address, the name of its file, when it was received, and a link that opens it in Gmail. A search box filters the list.
-3. Every listed email is in from the start. HR leaves out what does not belong: one email, or a whole line. Leaving out deletes nothing and can be undone. The product never opens an email that is left out.
+3. Every listed email is in from the start. HR leaves out what does not belong: one email, or a whole line. Leaving out deletes no email from the list and can be undone. The product never opens an email that is left out. Once reading has started there is one rule, by how far the email got: an email the product is finished with (a candidate, not a CV, could not be read, skipped) is only hidden, and "Put back" shows it again with the same result at no cost; an email that is midway has its work undone, its saved text is deleted, and after a "Put back" a later round reads it like new mail.
 4. A "did not match" list (subjects and senders only) stays available, so HR can pull one in or add another subject word.
 5. Later mail that matches the subject words is in too. A line that HR left out as a whole stays left out: later mail with the same subject is left out by itself, and HR is shown that. It holds only while every email of the line is left out; when HR puts one of them back, later mail with that subject is in again.
 6. Nothing is confirmed in this step. The page says how many emails will be read, and HR goes on with "Next" once a search has ended and at least one email is in. The click that starts the reading, and spends AI money, is made in the next step.
 
-Item 1 was sharpened on 2026-12-08 (task 22): the click, the file kinds, the first day and Spam. Items 2, 3 and 5 were changed on 2026-12-08 and 2026-12-09 (task 23): before, HR ticked the subject groups to include, and later mail came in only when its subject was in a ticked group. The file names are kept since 2026-12-09. Items 3 and 5 were built in task 24 on 2026-12-09, and item 6 was added with it: mail keeps arriving, so the list is never final and is not confirmed. The second sentence of item 5 was added the same day, after the wrap-up. The reasons are in [decisions.md](decisions.md).
+The last two sentences of item 3 were added on 2026-12-10 (task 26). Item 1 was sharpened on 2026-12-08 (task 22): the click, the file kinds, the first day and Spam. Items 2, 3 and 5 were changed on 2026-12-08 and 2026-12-09 (task 23): before, HR ticked the subject groups to include, and later mail came in only when its subject was in a ticked group. The file names are kept since 2026-12-09. Items 3 and 5 were built in task 24 on 2026-12-09, and item 6 was added with it: mail keeps arriving, so the list is never final and is not confirmed. The second sentence of item 5 was added the same day, after the wrap-up. The reasons are in [decisions.md](decisions.md).
 
 ### Step 5: Free code checks (no AI)
+- First the email is fetched. HR's click on "Start reading" starts a round, and each email of it is fetched from the mailbox by itself. Of an email the product keeps the text of its PDF and Word files, each file on its own: never a file, and not the email's own message. HR opens the original in Gmail. Which file is the CV is decided later.
+- An email that could not be fetched on three tries is not counted as read and is not picked again by itself: the page says "1 had a problem", and HR tries it again. An email that is no longer in the mailbox is a result, not a problem. When the mailbox itself cannot be read, the round stops with that reason and its emails wait.
 - Dropped: no attachment, wrong file type, exact duplicate file from the same sender, auto-replies, newsletters, empty or broken files.
 - Possible real applicants whose file cannot be read (a scanned CV, a broken file) go on a **"could not read"** list for HR. They are never silently dropped. Since 2026-12-08 this holds for the emails the search lists: an applicant who sends an old `.doc` file, only a link to a CV, or no file is not listed at all and never reaches this step. That was the user's decision in task 22: sending a file the product can read is the applicant's part. Before, "CV sent as a link" was named for this list.
 - Every email ID looked at is remembered, with the reason if skipped, so nothing is read twice.
+
+The first two points were added on 2026-12-10 (task 26). Before, the flow did not say what is kept of an email or what happens to one that cannot be fetched.
 
 ### Step 6: One small-model call per CV
 One CV per call, several running side by side. Each call returns:
@@ -135,7 +139,7 @@ There is **no second "careful check" with a stronger model** in the first versio
 ## 4. Limits
 
 - **Date range:** only mail from the posting date onward.
-- **Round:** 50 CVs per round, oldest first. Then HR sees the result and is asked: "Read 50 of 340. Read the next 50?" After each further round the list is built from everything read so far, and the candidates of the latest round are clearly marked as new. The list changes only when HR acts. Changed on 2026-11-24 from a round of 200; the reason is in [decisions.md](decisions.md).
+- **Round:** 50 CVs per round, oldest first, and one round at a time per job: the next can be started when the one before is over. An email counts as read once the product is finished with it, whatever the result, so five emails that end as two candidates, an invoice, a scan and a duplicate are "Read 5 of 5" (both since 2026-12-10, task 26). Then HR sees the result and is asked: "Read 50 of 340. Read the next 50?" After each further round the list is built from everything read so far, and the candidates of the latest round are clearly marked as new. The list changes only when HR acts. Changed on 2026-11-24 from a round of 200; the reason is in [decisions.md](decisions.md).
 - **Job budget:** a hard total per job as a safety net (starting guess 1,000 CVs).
 - **List cap:** one mail search lists at most 1,000 emails, the newest ones, and tells HR when more match. Until a job's subject words and date can be edited, the way out is a new job with more exact subject words. Set on 2026-12-08 (task 22); before, the limit had no number and the message said "narrow your subject or date". The reason is in [decisions.md](decisions.md).
 - HR always sees how many are still unread.
@@ -160,7 +164,7 @@ The rule behind this table: **the AI gives every tick, the code only adds up and
 
 ## 6. What is stored
 
-**While the job is open:** a record for every CV that passed the free checks, holding the fact sheet, ticks, score, cleaned CV text, link to the email and date applied. Plus the light list of all email IDs looked at.
+**While the job is open:** a record for every CV that passed the free checks, holding the fact sheet, ticks, score, cleaned CV text, link to the email and date applied. Plus the light list of all email IDs looked at. Since 2026-12-10 (task 26) also, for every email that was fetched, the text of its PDF and Word files. No file is ever stored, and no email's own message.
 
 **When HR closes the job:**
 - Reading stops.
@@ -200,7 +204,7 @@ These were verified on 2026-11-12 and matter for the technical session.
 - **Subject filter means "all these words appear in the subject".** There is no built-in "any of these phrases" for subjects. Several alternative subject phrases need separate searches or the raw query option. (`src/providers/gmail/query-builder.ts`) Since 2026-12-08 there is one: the filter `subject_any`, added to mailsift for task 22.
 - **Supported attachment types:** pdf, docx, txt, md, csv, html. **Old-style `.doc` Word files are not supported.** Scanned PDFs come back with the skip reason `NO_TEXT_LAYER`, which feeds the "could not read" list.
 - **`collect_mail`** fetches matching emails as clean documents, supports oldest-first order, and returns a bookmark (`next_after_message_id`) to continue from.
-- **Default limits** (`src/config.ts`): 200 messages per collect call, 100 per search page, 2,000 IDs walked for oldest-first, 365 day date range, 10 MB per attachment, 100,000 characters per attachment.
+- **Default limits** (`src/config.ts`): 200 messages per collect call, 100 per search page (we ask for 50 since task 26, to stay under Gmail's limit), 2,000 IDs walked for oldest-first, 365 day date range, 10 MB per attachment, 100,000 characters per attachment.
 - **Over HTTP** each request carries a server key and a short-lived mailbox token. mailsift stores nothing, so the new product must hold the long-lived mailbox secret (encrypted) and create the short-lived token itself.
 - mailsift refuses any token that allows more than reading.
 - Its own open items: the bookmark feature awaits a manual check, the Docker image has never been built, and it is not published to npm.
