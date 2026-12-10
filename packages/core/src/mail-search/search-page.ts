@@ -30,6 +30,7 @@ import {
 } from "../mailbox/company-mailboxes.js";
 import type { ListedEmail, MailSearch } from "../mailbox/mailsift-client.js";
 import { cleanSubject } from "./clean-subject.js";
+import { cvFileKind } from "./cv-files.js";
 
 /** Emails per page. It is also the most mailsift gives in one answer. */
 export const MAIL_SEARCH_PAGE_SIZE = 100;
@@ -103,22 +104,16 @@ function tidy(text: string, max: number): string {
   return text.replace(NUL, "").slice(0, max);
 }
 
-/** A file an applicant sends a CV as: a PDF or a Word (.docx) file. */
-const CV_FILE_NAME = /\.(pdf|docx)$/i;
-const CV_FILE_KINDS = new Set([
-  "application/pdf",
-  "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-]);
-
 /**
- * The names of an email's PDF and Word files, as they are saved. A file
- * counts by the end of its name or by the kind the mailbox reports, so a CV
- * named without ".pdf" is still named here. Other files, such as the picture
- * in a signature, are left out. Only names are taken, never a file.
+ * The names of an email's PDF and Word files, as they are saved. Which files
+ * count is the rule in `cv-files.ts`: by the end of the name or by the kind
+ * the mailbox reports, so a CV named without ".pdf" is still named here.
+ * Other files, such as the picture in a signature, are left out. Only names
+ * are taken, never a file.
  */
 function cvFileNames(email: ListedEmail): string[] {
   return email.attachments
-    .filter((file) => CV_FILE_NAME.test(file.filename.trim()) || CV_FILE_KINDS.has(file.mime.toLowerCase()))
+    .filter((file) => cvFileKind(file) !== null)
     .map((file) => tidy(file.filename, JOB_EMAIL_FILE_NAME_MAX).trim())
     .filter((name) => name !== "")
     .slice(0, JOB_EMAIL_FILES_MAX);

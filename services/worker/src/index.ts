@@ -1,11 +1,15 @@
 import {
+  closeReadingRoundIfDone,
   createAiCaller,
   createCompanyMailboxes,
+  createCvReadingWorker,
   createLogger,
   createMailSearchWorker,
   createQueueTroubleLogger,
   createRequirementsWorker,
   createSecretClient,
+  CV_READING_QUEUE_NAME,
+  cvReadingWorkItemSchema,
   isFinalFailure,
   isWorkerLost,
   JobEmailRepository,
@@ -21,6 +25,7 @@ import {
   type Logger,
 } from "@siftmerit/core";
 import { loadEnv } from "./config/env.js";
+import { runCvReadingWorkItem } from "./handlers/cv-reading.handler.js";
 import { runMailSearchWorkItem } from "./handlers/mail-search.handler.js";
 import { runRequirementsWorkItem } from "./handlers/requirements.handler.js";
 
@@ -45,12 +50,19 @@ type Listener = {
  * Puts the same three listeners on a queue's listener: connected, connection
  * trouble, and a try that failed. `readIds` checks an item's shape and gives
  * back its IDs, or null for an item of the wrong shape.
+ *
+ * `onFailedForGood` is what an item that failed for good means in Postgres.
+ * Without it the item's run is marked failed: right for a queue where one
+ * item is the whole piece of work, or the link every later item hangs on (a
+ * draft, a page of a search). A queue whose run is made of many items side
+ * by side passes its own: there one failed item must not fail the run.
  */
-function watch(
+function watch<Ids extends ItemIds>(
   listener: Listener,
   queue: string,
-  readIds: (data: unknown) => ItemIds | null,
+  readIds: (data: unknown) => Ids | null,
   deps: { logger: Logger; workRuns: WorkRunRepository },
+  onFailedForGood?: (ids: Ids, workerLost: boolean) => Promise<unknown>,
 ): void {
   const { logger, workRuns } = deps;
 
@@ -81,15 +93,18 @@ function watch(
       errorMessage: error.message,
     });
 
-    // Making sure the run's row says "failed" when the item is failed for
-    // good. After an ordinary last try the handler has already done this and
-    // the call below changes nothing. It matters when the queue gave up on an
+    // Making sure Postgres says "failed" when the item is failed for good.
+    // After an ordinary last try the handler has already done this and the
+    // call below changes nothing. It matters when the queue gave up on an
     // item whose worker died twice: then no handler ran, and this is the only
     // place that learns of it.
     if (final && ids) {
-      const reason = isWorkerLost(error) ? "worker_lost" : "work_failed";
-      workRuns.markFailed(ids.tenantId, ids.workRunId, reason).catch((updateError: unknown) => {
-        logger.error("the run's row could not be marked failed", {
+      const workerLost = isWorkerLost(error);
+      const marked = onFailedForGood
+        ? onFailedForGood(ids, workerLost)
+        : workRuns.markFailed(ids.tenantId, ids.workRunId, workerLost ? "worker_lost" : "work_failed");
+      marked.catch((updateError: unknown) => {
+        logger.error("a work item that failed for good could not be marked in Postgres", {
           queue,
           workItemId: item?.id,
           ...ids,
@@ -130,13 +145,15 @@ function start() {
   // own in memory; it looks at a company's mailbox row before every mail
   // call, so a mailbox that was disconnected is not read with a kept pass.
   const connections = new MailboxConnectionRepository(db);
-  const search = {
-    jobs,
-    jobEmails: new JobEmailRepository(db),
-    connections,
-    mailboxes: createCompanyMailboxes({ connections, env, logger }),
-    logger,
-  };
+  const jobEmails = new JobEmailRepository(db);
+  // One set of mailboxes for every queue, so a company has one pass in this
+  // program, not one per kind of work.
+  const mailboxes = createCompanyMailboxes({ connections, env, logger });
+  const search = { jobs, jobEmails, connections, mailboxes, logger };
+
+  // What reading an email needs: the job and the email it reads, the round
+  // it belongs to, and the same mailboxes.
+  const reading = { jobs, jobEmails, connections, mailboxes, workRuns, logger };
 
   // The adding side of the mail search queue. The worker needs it too: the
   // item of one page queues the item of the next. When Redis is away, adding
@@ -151,6 +168,9 @@ function start() {
   );
   const mailSearchListener = createMailSearchWorker(env.REDIS_URL, (item) =>
     runMailSearchWorkItem(item, { logger, workRuns, queue: mailSearchQueue, search }),
+  );
+  const cvReadingListener = createCvReadingWorker(env.REDIS_URL, (item) =>
+    runCvReadingWorkItem(item, reading),
   );
 
   watch(
@@ -176,9 +196,31 @@ function start() {
     { logger, workRuns },
   );
 
-  const listeners: Listener[] = [requirementsListener, mailSearchListener];
+  watch(
+    cvReadingListener,
+    CV_READING_QUEUE_NAME,
+    (data) => {
+      const checked = cvReadingWorkItemSchema.safeParse(data);
+      return checked.success ? checked.data : null;
+    },
+    { logger, workRuns },
+    // A round is made of many emails side by side, so an item that failed
+    // for good fails its own email and never the round. Then the round is
+    // closed if that email was its last one.
+    async (ids, workerLost) => {
+      await jobEmails.saveReading(ids.tenantId, ids.jobId, ids.workRunId, ids.emailId, {
+        status: "failed",
+        error: workerLost ? "worker_lost" : "work_failed",
+      });
+      await closeReadingRoundIfDone(reading, ids.tenantId, ids.workRunId);
+    },
+  );
 
-  logger.info("Worker started", { queues: [REQUIREMENTS_QUEUE_NAME, MAIL_SEARCH_QUEUE_NAME] });
+  const listeners: Listener[] = [requirementsListener, mailSearchListener, cvReadingListener];
+
+  logger.info("Worker started", {
+    queues: [REQUIREMENTS_QUEUE_NAME, MAIL_SEARCH_QUEUE_NAME, CV_READING_QUEUE_NAME],
+  });
 
   // A clean stop. Ctrl+C sends SIGINT; a restart after a file change, or a
   // hosting service stopping the program, sends SIGTERM. The worker takes no

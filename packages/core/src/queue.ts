@@ -7,9 +7,10 @@
 // The library is BullMQ. Its own word for a work item is "job". Ours is not:
 // in this product "job" always means a hiring job.
 //
-// There are two queues. `requirements` drafts a job's requirements: an item
-// is one draft for one job. `mail-search` lists a job's emails: an item is
-// one page of one search. Each kind of work gets its own queue, because a
+// There are three queues. `requirements` drafts a job's requirements: an
+// item is one draft for one job. `mail-search` lists a job's emails: an item
+// is one page of one search. `cv-reading` reads a job's emails: an item is
+// one email of one round. Each kind of work gets its own queue, because a
 // queue hands out its items in the order they arrived and has its own
 // setting for how many run at the same time: a draft that HR is watching
 // must not wait behind hundreds of CVs.
@@ -31,8 +32,8 @@ export class QueueUnavailableError extends Error {
 }
 
 /**
- * The adding side of a queue. `RequirementsQueue` and `MailSearchQueue` below
- * are this class with a name and a retry setting.
+ * The adding side of a queue. `RequirementsQueue`, `MailSearchQueue` and
+ * `CvReadingQueue` below are this class with a name and a retry setting.
  *
  * It is built for a web request, which must not wait: when Redis cannot be
  * reached, `add` fails at once with a `QueueUnavailableError` and never hangs.
@@ -110,6 +111,28 @@ export class WorkQueue<Item> {
       });
       if (!queued.id) throw new Error("The queue gave the item no ID");
       return queued.id;
+    } catch (error) {
+      throw new QueueUnavailableError({ cause: error });
+    }
+  }
+
+  /**
+   * Adds many items in one call to Redis, each under its own ID. As with
+   * `add`, an ID the queue still knows adds nothing, so the same list added
+   * twice queues every item once.
+   *
+   * When it fails, some of the items may have been taken. The caller must
+   * be safe against that: its items do nothing when their work was called
+   * off.
+   */
+  async addMany(entries: { item: Item; id: string }[]): Promise<void> {
+    if (!this.ready) throw new QueueUnavailableError();
+    if (entries.length === 0) return;
+
+    try {
+      await this.queue.addBulk(
+        entries.map((entry) => ({ name: this.name, data: entry.item, opts: { jobId: entry.id } })),
+      );
     } catch (error) {
       throw new QueueUnavailableError({ cause: error });
     }
@@ -291,6 +314,111 @@ export function createMailSearchWorker(
   return new Worker<MailSearchWorkItem, void, string>(MAIL_SEARCH_QUEUE_NAME, run, {
     connection: { url: redisUrl },
     concurrency: MAIL_SEARCH_AT_A_TIME,
+  });
+}
+
+// ---------------------------------------------------------------------------
+// The CV reading queue
+// ---------------------------------------------------------------------------
+
+/** The name of the CV reading queue. In Redis its keys start with `bull:cv-reading:`. */
+export const CV_READING_QUEUE_NAME = "cv-reading";
+
+/**
+ * What a CV reading work item carries: one email of one round. HR's click
+ * starts a round of up to 50 emails, and each email is an item of its own,
+ * so one bad email fails alone and a retry repeats one email, not the round.
+ *
+ * The item takes its email the whole way by itself. Today that is one step:
+ * fetch the email and save the text of its files. Later tasks add their
+ * steps to the same item (the free checks, masking, the AI call). Every step
+ * saves before the next one starts, so a second try goes on from the saved
+ * step.
+ *
+ * IDs only. The email's text never travels through the queue: the handler
+ * fetches it from the mailbox and saves it in Postgres.
+ *
+ * - `workRunId`: the round, a row in `work_runs`.
+ * - `tenantId`: the company, taken by the API from the signed-in user.
+ * - `jobId`: the job whose emails are read.
+ * - `emailId`: the email, a row in `job_emails`.
+ * - `requestId`: the ID of the API request that started the round.
+ */
+export const cvReadingWorkItemSchema = z.object({
+  workRunId: z.uuid(),
+  tenantId: z.uuid(),
+  jobId: z.uuid(),
+  emailId: z.uuid(),
+  requestId: z.uuid(),
+});
+
+export type CvReadingWorkItem = z.infer<typeof cvReadingWorkItemSchema>;
+
+/** A CV reading work item as the worker receives it. */
+export type QueuedCvReadingWorkItem = Job<CvReadingWorkItem, void, string>;
+
+/**
+ * How many times one email is tried in all. Only trouble that a second try
+ * can cure is tried again (mailsift or Google was away, Gmail said "slow
+ * down", a file could not be downloaded); see the handler.
+ */
+export const CV_READING_TRIES = 3;
+
+/**
+ * The wait before the second try of an email. It doubles: 5 seconds, then
+ * 10. As long as a search page's waits, because Gmail's limit counts per
+ * minute.
+ */
+const CV_READING_FIRST_WAIT_MS = 5000;
+
+/**
+ * How many emails one worker works on at the same moment. An item spends
+ * nearly all its time waiting for mailsift and the database, so ten side by
+ * side cost the worker almost nothing. A starting number: it is looked at
+ * again when a whole round, with the AI step, has been measured.
+ */
+export const CV_READING_AT_A_TIME = 10;
+
+/**
+ * The ID an email's item gets in the queue: its round and its email. The
+ * queue holds an ID once, so an email is never queued twice for one round.
+ *
+ * The round is part of the ID for a reason. The queue goes on knowing the
+ * ID of an item that failed, so under the email's ID alone a "Try again",
+ * which is a new round, would add nothing (tried on 2026-12-10).
+ */
+export function cvReadingItemId(workRunId: string, emailId: string): string {
+  return `${workRunId}-${emailId}`;
+}
+
+/** The adding side of the CV reading queue, used by the API. */
+export class CvReadingQueue extends WorkQueue<CvReadingWorkItem> {
+  constructor(redisUrl: string, onTrouble: (error: Error) => void) {
+    super(CV_READING_QUEUE_NAME, redisUrl, onTrouble, {
+      tries: CV_READING_TRIES,
+      firstWaitMs: CV_READING_FIRST_WAIT_MS,
+    });
+  }
+
+  /** Queues the emails of one round, one item each, in one call to Redis. */
+  addRound(items: CvReadingWorkItem[]): Promise<void> {
+    return this.addMany(
+      items.map((item) => ({ item, id: cvReadingItemId(item.workRunId, item.emailId) })),
+    );
+  }
+}
+
+/**
+ * The running side of the CV reading queue, used by the worker. It hands
+ * each item to `run`, up to `CV_READING_AT_A_TIME` of them side by side.
+ */
+export function createCvReadingWorker(
+  redisUrl: string,
+  run: (item: QueuedCvReadingWorkItem) => Promise<void>,
+): Worker<CvReadingWorkItem, void, string> {
+  return new Worker<CvReadingWorkItem, void, string>(CV_READING_QUEUE_NAME, run, {
+    connection: { url: redisUrl },
+    concurrency: CV_READING_AT_A_TIME,
   });
 }
 

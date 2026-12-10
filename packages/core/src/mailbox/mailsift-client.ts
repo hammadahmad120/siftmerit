@@ -26,7 +26,9 @@ import type { MailboxEnv } from "./settings.js";
 
 /**
  * How long mailsift may take for one question. A search page is slow:
- * mailsift reads each email of the page at Gmail to build the list.
+ * mailsift reads each email of the page at Gmail to build the list. Fetching
+ * one email is slow when its files are large: mailsift downloads each and
+ * turns it into text.
  */
 export const MAILSIFT_TIMEOUT_MS = 60_000;
 
@@ -84,9 +86,41 @@ const searchSchema = z.object({
   items: z.array(listedEmailSchema),
 });
 
+const fetchedFileSchema = z.object({
+  filename: z.string(),
+  mime: z.string(),
+  /** The file's size in bytes, as the mailbox gives it. */
+  size: z.number(),
+  /** The file's text, or null when mailsift could not give one; see `skipped_reason`. */
+  text: z.string().nullable(),
+  /** The text was cut at mailsift's longest length (100,000 characters). */
+  truncated: z.boolean(),
+  /**
+   * Why there is no text, in mailsift's words:
+   *
+   * - `NO_TEXT_LAYER`: a PDF with no text in it, such as a scanned page.
+   * - `PARSE_FAILED`: the file could not be read as its kind. mailsift says
+   *   the same when it could not download the file from Gmail, so this word
+   *   alone does not prove that a file is broken.
+   * - `ATTACHMENT_UNSUPPORTED`: the file is over mailsift's size limit
+   *   (10 MB), or of a kind it does not turn into text.
+   */
+  skipped_reason: z.enum(["ATTACHMENT_UNSUPPORTED", "PARSE_FAILED", "NO_TEXT_LAYER"]).nullable(),
+});
+
+const fetchedEmailSchema = z.object({
+  reference: z.object({ message_id: z.string().min(1) }),
+  // Every file of the email, a picture in a signature too. The email's own
+  // message text is in mailsift's answer as well; it is not listed here, so
+  // it is dropped when the answer is checked and never reaches a caller.
+  attachments: z.array(fetchedFileSchema),
+});
+
 export type MailboxProfile = z.infer<typeof profileSchema>;
 export type ListedEmail = z.infer<typeof listedEmailSchema>;
 export type MailSearchPage = z.infer<typeof searchSchema>;
+export type FetchedEmailFile = z.infer<typeof fetchedFileSchema>;
+export type FetchedEmail = z.infer<typeof fetchedEmailSchema>;
 
 /** The file kinds mailsift can filter on. */
 export type MailAttachmentType = "pdf" | "docx" | "txt" | "md" | "csv" | "html";
@@ -346,12 +380,37 @@ export function createMailsiftClient(deps: {
     return ask(context, "search_mail", values, searchSchema);
   }
 
+  /**
+   * One email with the text of each of its files. `messageId` is the
+   * mailbox's own ID of the email, from a search.
+   *
+   * mailsift reads the email at Gmail, downloads every file of it and turns
+   * each into text. A file it cannot turn into text comes with no text and a
+   * reason; that is an answer, not a failure. An email that is no longer in
+   * the mailbox is a failure with the word `not_found`.
+   *
+   * The email's own message text is not wanted. mailsift has no way to leave
+   * it out, so it is asked for cut to one character, and the check of the
+   * answer drops it.
+   */
+  async function getEmail(context: MailCallContext, messageId: string): Promise<FetchedEmail> {
+    const email = await ask(
+      context,
+      "get_email",
+      { message_id: messageId, attachments: "text", max_chars: 1 },
+      fetchedEmailSchema,
+    );
+    // An answer about another email than the one asked for must never be saved under this one.
+    if (email.reference.message_id !== messageId) throw new MailboxError("bad_answer", "mailsift");
+    return email;
+  }
+
   /** Throws away the pass kept for a company. See `forgetCompany` of the pass keeper. */
   function forgetPass(tenantId: string): void {
     passes.forgetCompany(tenantId);
   }
 
-  return { getProfile, searchMail, forgetPass };
+  return { getProfile, searchMail, getEmail, forgetPass };
 }
 
 export type MailsiftClient = ReturnType<typeof createMailsiftClient>;

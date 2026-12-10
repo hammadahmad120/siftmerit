@@ -38,6 +38,8 @@ export type { CompanyMailboxes } from "./mailbox/company-mailboxes.js";
 export { MailboxError } from "./mailbox/errors.js";
 export type { MailboxErrorCode, MailboxErrorSource } from "./mailbox/errors.js";
 export type {
+  FetchedEmail,
+  FetchedEmailFile,
   ListedEmail,
   MailAttachmentType,
   MailboxProfile,
@@ -56,6 +58,10 @@ export {
   searchMailPage,
 } from "./mail-search/search-page.js";
 export type { MailSearchDeps, MailSearchPageResult } from "./mail-search/search-page.js";
+export { cvFileKind } from "./mail-search/cv-files.js";
+export { fetchJobEmail, FileNotReadError, filesToKeep } from "./cv-reading/fetch-email.js";
+export type { CvReadingDeps, FetchEmailResult } from "./cv-reading/fetch-email.js";
+export { closeReadingRoundIfDone, stopReadingRound } from "./cv-reading/round.js";
 export {
   cleanSubject,
   NAME_PART_MAX_WORDS,
@@ -124,9 +130,16 @@ export type {
   WorkRunStatus,
 } from "./work-runs.repository.js";
 export {
+  createCvReadingWorker,
   createMailSearchWorker,
   createQueueTroubleLogger,
   createRequirementsWorker,
+  CV_READING_AT_A_TIME,
+  CV_READING_QUEUE_NAME,
+  CV_READING_TRIES,
+  cvReadingItemId,
+  CvReadingQueue,
+  cvReadingWorkItemSchema,
   isFinalFailure,
   isWorkerLost,
   MAIL_SEARCH_AT_A_TIME,
@@ -145,7 +158,9 @@ export {
   WorkQueue,
 } from "./queue.js";
 export type {
+  CvReadingWorkItem,
   MailSearchWorkItem,
+  QueuedCvReadingWorkItem,
   QueuedMailSearchWorkItem,
   QueuedRequirementsWorkItem,
   RequirementsWorkItem,

@@ -1,0 +1,183 @@
+import {
+  closeReadingRoundIfDone,
+  CV_READING_QUEUE_NAME,
+  cvReadingWorkItemSchema,
+  fetchJobEmail,
+  MailboxError,
+  NoMoreTriesError,
+  type CvReadingDeps,
+  type EmailReadingError,
+  type QueuedCvReadingWorkItem,
+  type WorkRunRepository,
+} from "@siftmerit/core";
+
+/**
+ * What to do with a try that threw: whether another try can help, and the
+ * word the email gets when no try is left.
+ *
+ * Tried again: mailsift or Google did not answer, Gmail said "slow down", a
+ * file of the email could not be read (which can be a download that failed),
+ * and anything else that went wrong on the way, such as the database. A
+ * later try can find them well again.
+ *
+ * Not tried again: mailsift refused our question for this email, or answered
+ * in a form we do not know. The next try would get the same answer.
+ *
+ * A mailbox that cannot be read at all never arrives here: `fetchJobEmail`
+ * stops the whole round for it and returns normally.
+ */
+function planFor(error: unknown): { tryAgain: boolean; word: EmailReadingError } {
+  if (error instanceof MailboxError) {
+    if (error.canRetry) return { tryAgain: true, word: "mailbox_unreachable" };
+    return { tryAgain: false, word: "fetch_refused" };
+  }
+  return { tryAgain: true, word: "work_failed" };
+}
+
+/**
+ * What the handler works with: everything `fetchJobEmail` needs, and one
+ * more function of the rounds' table, to mark a round as moving.
+ */
+export type CvReadingHandlerDeps = CvReadingDeps & {
+  workRuns: Pick<WorkRunRepository, "markItemRunning" | "markDone" | "markFailed">;
+};
+
+/**
+ * Runs one try of one email of a reading round.
+ *
+ * One round is one run, made of one work item per email. This item fetches
+ * its email from the company's mailbox and saves the text of its PDF and
+ * Word files; the email is then `fetched`. Later tasks add their steps here.
+ *
+ * How it can end:
+ *
+ * - The text is saved, or the email is no longer in the mailbox: the email
+ *   has its result.
+ * - The email is not this item's to read any more (HR left it out, the round
+ *   was stopped): nothing is done.
+ * - The mailbox itself cannot be read: the round is stopped as a whole, and
+ *   its other emails wait for the next round.
+ * - The try failed and another one follows after a wait.
+ * - The last try failed: the email is marked `failed` with a short word. The
+ *   other emails of the round are not touched.
+ *
+ * After every end that leaves this email no longer queued, the item looks
+ * whether any email of the round is still queued, and closes the round when
+ * none is.
+ *
+ * The item holds IDs only. It is safe to run twice: the save happens only
+ * while the email is still queued for this round.
+ *
+ * When this function throws, the queue counts the try as failed and plans
+ * the next one, unless the error is a `NoMoreTriesError`.
+ */
+export async function runCvReadingWorkItem(
+  queued: QueuedCvReadingWorkItem,
+  reading: CvReadingHandlerDeps,
+): Promise<void> {
+  // An item comes from Redis, not from our own memory, so its shape is
+  // checked before it is used. A wrong shape never becomes right, so it is
+  // not tried again. The message names no field values.
+  const parsed = cvReadingWorkItemSchema.safeParse(queued.data);
+  if (!parsed.success) {
+    throw new NoMoreTriesError("The CV reading work item does not have the expected shape");
+  }
+  const { workRunId, tenantId, jobId, emailId, requestId } = parsed.data;
+
+  // Every line about this item carries the item's own ID, its round's ID,
+  // the ID of the API request that started the round, the company, the job
+  // and the email's row. Never a subject, a sender or a file's name.
+  const log = reading.logger.child({
+    workItemId: queued.id,
+    workRunId,
+    requestId,
+    tenantId,
+    jobId,
+    emailId,
+  });
+  const queue = CV_READING_QUEUE_NAME;
+
+  // `attemptsMade` counts the tries that already failed, so this try is one more.
+  const attempt = queued.attemptsMade + 1;
+  const allowed = queued.opts.attempts ?? 1;
+
+  // This also moves the round's `updated_at` on, which is how a round that
+  // is still working is told from one that stopped moving.
+  const started = await reading.workRuns.markItemRunning(tenantId, workRunId, attempt);
+  if (!started) {
+    // The round is over or gone. An email still queued for it would never
+    // be picked again, so it goes back to waiting. In the usual case none
+    // is: a round that stops puts its emails back itself.
+    const returned = await reading.jobEmails.returnQueuedToWaiting(tenantId, workRunId);
+    log.warn("work item skipped: its round is already finished or gone", { queue, returned });
+    return;
+  }
+
+  const startedAt = Date.now();
+  log.info("work item started", { queue, attempt, allowed });
+
+  try {
+    // The round's ID is the trace ID, so the lines of the mail client are
+    // found by the same ID as the lines here.
+    const result = await fetchJobEmail(reading, {
+      tenantId,
+      jobId,
+      emailId,
+      workRunId,
+      traceId: workRunId,
+      lastTry: attempt >= allowed,
+    });
+    const durationMs = Date.now() - startedAt;
+
+    if (result.outcome === "round_stopped") {
+      log.warn("work item ended and stopped its round", {
+        queue,
+        attempt,
+        durationMs,
+        runError: result.reason,
+      });
+      return;
+    }
+
+    const roundDone = await closeReadingRoundIfDone(reading, tenantId, workRunId);
+
+    if (result.outcome === "not_mine") {
+      log.info("work item skipped: its email is not queued for this round any more", {
+        queue,
+        attempt,
+        durationMs,
+        roundDone,
+      });
+      return;
+    }
+
+    // Counts, never a file's name or its text.
+    log.info("work item done", {
+      queue,
+      attempt,
+      durationMs,
+      outcome: result.outcome,
+      ...(result.outcome === "fetched" ? { files: result.files, withText: result.withText } : {}),
+      roundDone,
+    });
+  } catch (error) {
+    const plan = planFor(error);
+    const final = !plan.tryAgain || attempt >= allowed;
+
+    if (final) {
+      // The email's row is updated here, before the error is handed to the
+      // queue. `not_mine` means HR left the email out in the meantime, and
+      // then there is nothing to mark.
+      await reading.jobEmails.saveReading(tenantId, jobId, workRunId, emailId, {
+        status: "failed",
+        error: plan.word,
+      });
+      await closeReadingRoundIfDone(reading, tenantId, workRunId);
+    }
+
+    if (!plan.tryAgain) {
+      throw new NoMoreTriesError(error instanceof Error ? error.message : "The email could not be read");
+    }
+    throw error;
+  }
+}

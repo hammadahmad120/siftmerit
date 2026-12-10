@@ -150,6 +150,16 @@ export function createCompanyMailboxes(deps: {
       watched(context, () => client.searchMail(context, search), expect?.mailboxAddress),
 
     /**
+     * One of the company's emails with the text of its files. See `getEmail`
+     * of the client. With `expect.mailboxAddress` the email is fetched only
+     * when the connected mailbox has that address, and a
+     * `MailboxChangedError` is thrown otherwise: an email's ID exists only
+     * in the mailbox it was listed from.
+     */
+    getEmail: (context: MailCallContext, messageId: string, expect?: { mailboxAddress: string }) =>
+      watched(context, () => client.getEmail(context, messageId), expect?.mailboxAddress),
+
+    /**
      * To be called when a company's mailbox was connected anew or
      * disconnected. The pass made from the earlier secret is thrown away, so
      * this program does not go on reading with it.
