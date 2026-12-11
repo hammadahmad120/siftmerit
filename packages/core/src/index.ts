@@ -73,6 +73,36 @@ export type { CvReadingDeps, FetchEmailResult } from "./cv-reading/fetch-email.j
 export { checkEmailFiles, FILE_TEXT_MIN_CHARS, hasEnoughText } from "./cv-reading/free-check.js";
 export type { EmailFilesCheck } from "./cv-reading/free-check.js";
 export {
+  checkCvAnswer,
+  CV_FILE_CHARS_MAX,
+  CV_FILES_SENT_MAX,
+  readJobEmailCv,
+} from "./cv-reading/read-cv.js";
+export type {
+  CvAnswer,
+  CvFacts,
+  CvReading,
+  CvRefusal,
+  ReadCvDeps,
+  ReadCvResult,
+} from "./cv-reading/read-cv.js";
+export {
+  CANDIDATE_EDUCATION_MAX,
+  CANDIDATE_EMAIL_MAX,
+  CANDIDATE_LINK_MAX,
+  CANDIDATE_LINKS_MAX,
+  CANDIDATE_NAME_MAX,
+  CANDIDATE_PHONE_MAX,
+  CANDIDATE_PLACE_MAX,
+  CANDIDATE_ROLE_MAX,
+  CANDIDATE_SKILL_MAX,
+  CANDIDATE_SKILLS_MAX,
+  CANDIDATE_SUMMARY_MAX,
+  CANDIDATE_YEARS_MAX,
+  CandidateRepository,
+} from "./candidates.repository.js";
+export type { NewCandidate, SaveCandidateResult } from "./candidates.repository.js";
+export {
   MASK_EMAIL,
   MASK_NUMBER,
   MASK_NUMBER_MIN_DIGITS,
@@ -100,6 +130,7 @@ export {
   JobEmailRepository,
 } from "./job-emails.repository.js";
 export type {
+  EmailFileText,
   EmailReadingCounts,
   EmailReadingEnding,
   EmailReadingError,

@@ -107,10 +107,13 @@ export type JobEmailCounts = {
  *   failed          its item failed on every try; HR tries it again
  *   not_in_mailbox  it was gone from the mailbox when its item asked
  *   could_not_read  it was fetched, and none of its files has text
+ *   candidate       the AI read it as a CV; a row of `candidates` points to it
+ *   not_a_cv        the AI read it and it is no CV, such as an invoice
+ *   duplicate       a newer CV of the same applicant in this job was read
  *
  * Queued, fetched and failed are "midway": a "Leave out" undoes them. An
- * email the product is finished with (`not_in_mailbox`, `could_not_read`)
- * is only hidden by a "Leave out", and nothing reads it a second time.
+ * email the product is finished with (every other status but `waiting`) is
+ * only hidden by a "Leave out", and nothing reads it a second time.
  */
 export type EmailReadingStatus =
   | "waiting"
@@ -118,7 +121,10 @@ export type EmailReadingStatus =
   | "fetched"
   | "failed"
   | "not_in_mailbox"
-  | "could_not_read";
+  | "could_not_read"
+  | "candidate"
+  | "not_a_cv"
+  | "duplicate";
 
 /** Every reading status, for counting. */
 export const EMAIL_READING_STATUSES: readonly EmailReadingStatus[] = [
@@ -128,6 +134,9 @@ export const EMAIL_READING_STATUSES: readonly EmailReadingStatus[] = [
   "failed",
   "not_in_mailbox",
   "could_not_read",
+  "candidate",
+  "not_a_cv",
+  "duplicate",
 ];
 
 /**
@@ -142,7 +151,11 @@ export type EmailReadingError =
   /** The work threw an error on its last try. */
   | "work_failed"
   /** The worker running it died twice, and the queue gave up on it. */
-  | "worker_lost";
+  | "worker_lost"
+  /** The AI model did not answer on any try: it was away, too slow, or refused the call. */
+  | "ai_failed"
+  /** The AI model answered on its last try, and the answer did not pass the check by code. */
+  | "ai_answer_refused";
 
 /** The kinds of file whose text is kept. */
 export type JobEmailFileKind = "pdf" | "docx";
@@ -211,6 +224,13 @@ export type JobEmailNotReadRow = {
   received_at: string;
   /** Why it could not be read, as a short fixed word. */
   reading_error: string | null;
+};
+
+/** One file of an email that has text, as the AI step reads it. */
+export type EmailFileText = {
+  /** The file's place among the email's kept files, from 1. */
+  position: number;
+  text: string;
 };
 
 /** One saved file of a job's emails that has text, as the masking command reads it. */
@@ -687,6 +707,98 @@ export class JobEmailRepository {
 
     if (error) throw toDatabaseError("job_emails count queued in round", error);
     return count ?? 0;
+  }
+
+  /**
+   * How many emails of a round are still in work: queued, or fetched with
+   * the AI step still to come. 0 means the round has nothing left to do.
+   */
+  async countUnfinishedInRound(tenantId: string, runId: string): Promise<number> {
+    const { count, error } = await forTenant(this.db, tenantId)
+      .count("job_emails")
+      .eq("reading_run_id", runId)
+      .in("reading_status", ["queued", "fetched"]);
+
+    if (error) throw toDatabaseError("job_emails count unfinished in round", error);
+    return count ?? 0;
+  }
+
+  /**
+   * The files of one email that have text, in the email's own order, at
+   * most `limit` of them: what the AI step reads. A file without text is
+   * passed over and takes no place. It only reads. `emailId` must have the
+   * form of an ID.
+   */
+  async listEmailTexts(tenantId: string, emailId: string, limit: number): Promise<EmailFileText[]> {
+    const { data, error } = await forTenant(this.db, tenantId)
+      .select("job_email_files", "position, text")
+      .eq("email_id", emailId)
+      .not("text", "is", null)
+      .order("position", { ascending: true })
+      .limit(limit);
+
+    if (error) throw toDatabaseError("job_email_files list texts of email", error);
+    return (data ?? []) as EmailFileText[];
+  }
+
+  /**
+   * The AI read the email, and it is no CV: the email is finished as
+   * `not_a_cv`. Answers whether the email was marked. False means it is
+   * not fetched for this round any more, for example because HR left it out
+   * in the meantime; then nothing is changed.
+   *
+   * One statement, so it needs no database function: the look "is it still
+   * mine" and the change cannot be split.
+   */
+  async markNotACv(tenantId: string, jobId: string, runId: string, emailId: string): Promise<boolean> {
+    const { data, error } = await forTenant(this.db, tenantId)
+      .update("job_emails", {
+        reading_status: "not_a_cv",
+        reading_changed_at: new Date().toISOString(),
+      })
+      .eq("job_id", jobId)
+      .eq("id", emailId)
+      .eq("reading_run_id", runId)
+      .eq("reading_status", "fetched")
+      .is("left_out_at", null)
+      .select("id");
+
+    if (error) throw toDatabaseError("job_emails mark not a cv", error);
+    return (data ?? []).length > 0;
+  }
+
+  /**
+   * A work item failed for good: its email is marked `failed` with the
+   * reason, whether the item got as far as the fetch (queued) or as far as
+   * the AI step (fetched). Answers whether the email was marked. False
+   * means it is not this round's to mark any more; then nothing is changed.
+   *
+   * The saved text of a fetched email stays. A "Try again" fetches the
+   * email anew, and that save puts the new files in place of the old ones.
+   * One statement, so it needs no database function.
+   */
+  async markReadingFailed(
+    tenantId: string,
+    jobId: string,
+    runId: string,
+    emailId: string,
+    reason: EmailReadingError,
+  ): Promise<boolean> {
+    const { data, error } = await forTenant(this.db, tenantId)
+      .update("job_emails", {
+        reading_status: "failed",
+        reading_error: reason,
+        reading_changed_at: new Date().toISOString(),
+      })
+      .eq("job_id", jobId)
+      .eq("id", emailId)
+      .eq("reading_run_id", runId)
+      .in("reading_status", ["queued", "fetched"])
+      .is("left_out_at", null)
+      .select("id");
+
+    if (error) throw toDatabaseError("job_emails mark reading failed", error);
+    return (data ?? []).length > 0;
   }
 
   /**
