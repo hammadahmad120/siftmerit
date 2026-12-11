@@ -73,6 +73,13 @@ export type { CvReadingDeps, FetchEmailResult } from "./cv-reading/fetch-email.j
 export { checkEmailFiles, FILE_TEXT_MIN_CHARS, hasEnoughText } from "./cv-reading/free-check.js";
 export type { EmailFilesCheck } from "./cv-reading/free-check.js";
 export {
+  MASK_EMAIL,
+  MASK_NUMBER,
+  MASK_NUMBER_MIN_DIGITS,
+  maskText,
+} from "./masking/mask-text.js";
+export type { MaskedText } from "./masking/mask-text.js";
+export {
   closeReadingRoundIfDone,
   CV_READING_EMPTY_ROUND_AFTER_MS,
   CV_READING_ROUND_SIZE,
