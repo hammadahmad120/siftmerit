@@ -65,7 +65,11 @@ export type JobReadingView = {
     waiting: number;
     /** Picked by the round that is running. */
     queued: number;
-    /** The text of their files is saved. */
+    /**
+     * The text of their files is saved, and the AI step is still to come.
+     * While a round runs these are in work; outside a round they are left
+     * over, and the next round takes them too.
+     */
     fetched: number;
     /** Failed on every try. HR tries them again. */
     failed: number;
@@ -73,6 +77,12 @@ export type JobReadingView = {
     notInMailbox: number;
     /** Fetched, and none of their files has text. A result, and final. */
     couldNotRead: number;
+    /** Read by the AI as a CV: each is a candidate of the job. A result, and final. */
+    candidates: number;
+    /** Read by the AI, and no CV. A result, and final. */
+    notACv: number;
+    /** An older CV of an applicant whose newer CV was read. A result, and final. */
+    duplicates: number;
   };
   /** The job's newest round, or null when none was ever started. */
   round: ReadingRoundView | null;
@@ -174,13 +184,19 @@ function toView(counts: EmailReadingCounts, round: WorkRunRow | null): JobReadin
         counts.fetched +
         counts.failed +
         counts.not_in_mailbox +
-        counts.could_not_read,
+        counts.could_not_read +
+        counts.candidate +
+        counts.not_a_cv +
+        counts.duplicate,
       waiting: counts.waiting,
       queued: counts.queued,
       fetched: counts.fetched,
       failed: counts.failed,
       notInMailbox: counts.not_in_mailbox,
       couldNotRead: counts.could_not_read,
+      candidates: counts.candidate,
+      notACv: counts.not_a_cv,
+      duplicates: counts.duplicate,
     },
     round: round ? toRoundView(round, Date.now()) : null,
     roundSize: CV_READING_ROUND_SIZE,
@@ -288,8 +304,8 @@ export class JobReadingService {
   }
 
   /**
-   * Closes an unfinished round that has no queued email, and answers whether
-   * it did.
+   * Closes an unfinished round that has no email in work (none queued, and
+   * none fetched and waiting for its AI step), and answers whether it did.
    *
    * A round's steps are separate statements. A program that dies between
    * two of them can leave a round that says "running" with nothing left to
@@ -322,7 +338,8 @@ export class JobReadingService {
    *    that stopped moving. A stopped round is not closed here; it goes on
    *    when the worker is back.
    * 3. The emails are picked from our own list: the oldest that are in and
-   *    wait, or failed. The mailbox is not asked.
+   *    still to be read (they wait, or stopped at "fetched" because their
+   *    item was lost), or failed. The mailbox is not asked.
    * 4. The round's row is saved. The database allows a job one unfinished
    *    round: of two clicks at the same moment one row is refused, and that
    *    click starts nothing.

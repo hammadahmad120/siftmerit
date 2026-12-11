@@ -1,4 +1,5 @@
 import {
+  AiCallError,
   closeReadingRoundIfDone,
   CV_READING_QUEUE_NAME,
   cvReadingWorkItemSchema,
@@ -9,10 +10,13 @@ import {
   NoMoreTriesError,
   putAside,
   PutAsideError,
+  readJobEmailCv,
   type CvReadingDeps,
   type EmailReadingError,
+  type JobEmailRepository,
   type MailSpeedGuard,
   type QueuedCvReadingWorkItem,
+  type ReadCvDeps,
   type WorkRunRepository,
 } from "@siftmerit/core";
 
@@ -22,8 +26,10 @@ import {
  *
  * Tried again: mailsift or Google did not answer, Gmail said "slow down", a
  * file of the email could not be read (which can be a download that failed),
+ * the AI model did not answer or gave an answer that did not pass the check,
  * and anything else that went wrong on the way, such as the database. A
- * later try can find them well again.
+ * later try can find them well again: the model, too, often answers well
+ * the second time.
  *
  * Not tried again: mailsift refused our question for this email, or answered
  * in a form we do not know. The next try would get the same answer.
@@ -32,6 +38,10 @@ import {
  * stops the whole round for it and returns normally.
  */
 function planFor(error: unknown): { tryAgain: boolean; word: EmailReadingError } {
+  if (error instanceof AiCallError) {
+    // An answer came back and was refused, or no answer came at all.
+    return { tryAgain: true, word: error.result === "wrong_answer" ? "ai_answer_refused" : "ai_failed" };
+  }
   if (error instanceof MailboxError) {
     if (error.canRetry) return { tryAgain: true, word: "mailbox_unreachable" };
     return { tryAgain: false, word: "fetch_refused" };
@@ -40,34 +50,47 @@ function planFor(error: unknown): { tryAgain: boolean; word: EmailReadingError }
 }
 
 /**
- * What the handler works with: everything `fetchJobEmail` needs, one more
- * function of the rounds' table, to mark a round as moving, and the speed
- * guard of the companies' mailboxes.
+ * What the handler works with: everything `fetchJobEmail` and
+ * `readJobEmailCv` need, the statement that marks an email as failed, one
+ * more function of the rounds' table, to mark a round as moving, and the
+ * speed guard of the companies' mailboxes.
  */
-export type CvReadingHandlerDeps = CvReadingDeps & {
-  workRuns: Pick<WorkRunRepository, "markItemRunning" | "markDone" | "markFailed">;
-  speed: Pick<MailSpeedGuard, "take" | "correct">;
-};
+export type CvReadingHandlerDeps = CvReadingDeps &
+  ReadCvDeps & {
+    jobEmails: Pick<JobEmailRepository, "markReadingFailed">;
+    workRuns: Pick<WorkRunRepository, "markItemRunning" | "markDone" | "markFailed">;
+    speed: Pick<MailSpeedGuard, "take" | "correct">;
+  };
 
 /**
  * Runs one try of one email of a reading round.
  *
- * One round is one run, made of one work item per email. This item fetches
- * its email from the company's mailbox and saves the text of its PDF and
- * Word files; the email is then `fetched`, or `could_not_read` when none of
- * its files has text. Later tasks add their steps here.
+ * One round is one run, made of one work item per email. This item takes
+ * its email the whole way, in two steps that each save before the next
+ * begins:
+ *
+ * 1. It fetches the email from the company's mailbox and saves the text of
+ *    its PDF and Word files; the email is then `fetched`, or
+ *    `could_not_read` when none of its files has text.
+ * 2. An AI model reads the saved text: the email becomes a `candidate` with
+ *    a fact sheet, or `not_a_cv`, or a `duplicate` of a newer CV of the same
+ *    applicant.
+ *
+ * A second try of the item goes on from the saved step: an email that is
+ * fetched already is not fetched again. Later tasks add their steps here.
  *
  * How it can end:
  *
- * - The text is saved, none of the files could be read, or the email is no
- *   longer in the mailbox: the email has its result.
+ * - The email has its result: a candidate, not a CV, a duplicate, could not
+ *   be read, or no longer in the mailbox.
  * - The email is not this item's to read any more (HR left it out, the round
  *   was stopped): nothing is done.
  * - The mailbox itself cannot be read: the round is stopped as a whole, and
  *   its other emails wait for the next round.
  * - The try failed and another one follows after a wait.
- * - The last try failed: the email is marked `failed` with a short word. The
- *   other emails of the round are not touched.
+ * - The last try failed: the email is marked `failed` with a short word,
+ *   whichever step it failed in. The other emails of the round are not
+ *   touched.
  * - The mailbox's allowance for this minute is used up: the item is put
  *   aside for some seconds and comes back. That is not a try, and nothing
  *   of the email changes.
@@ -81,8 +104,8 @@ export type CvReadingHandlerDeps = CvReadingDeps & {
  * whether any email of the round is still queued, and closes the round when
  * none is.
  *
- * The item holds IDs only. It is safe to run twice: the save happens only
- * while the email is still queued for this round.
+ * The item holds IDs only. It is safe to run twice: each step saves only
+ * while the email is still at that step for this round.
  *
  * When this function throws, the queue counts the try as failed and plans
  * the next one, unless the error is a `NoMoreTriesError` (no more tries) or
@@ -187,6 +210,35 @@ export async function runCvReadingWorkItem(
       return;
     }
 
+    // The second step: the AI model reads the saved text. Only an email that
+    // passed the fetch and its check gets here.
+    if (result.outcome === "fetched" || result.outcome === "already_fetched") {
+      const read = await readJobEmailCv(reading, {
+        tenantId,
+        jobId,
+        emailId,
+        workRunId,
+        traceId: workRunId,
+      });
+      const roundDone = await closeReadingRoundIfDone(reading, tenantId, workRunId);
+
+      // A fixed word and numbers, never a name or a line of the CV.
+      log.info(
+        read.outcome === "not_mine"
+          ? "work item skipped: its email is not fetched for this round any more"
+          : "work item done",
+        {
+          queue,
+          attempt,
+          durationMs: Date.now() - startedAt,
+          outcome: read.outcome,
+          ...(result.outcome === "fetched" ? { files: result.files, withText: result.withText } : {}),
+          roundDone,
+        },
+      );
+      return;
+    }
+
     const roundDone = await closeReadingRoundIfDone(reading, tenantId, workRunId);
 
     if (result.outcome === "not_mine") {
@@ -205,7 +257,6 @@ export async function runCvReadingWorkItem(
       attempt,
       durationMs,
       outcome: result.outcome,
-      ...(result.outcome === "fetched" ? { files: result.files, withText: result.withText } : {}),
       ...(result.outcome === "could_not_read" ? { files: result.files, reason: result.reason } : {}),
       roundDone,
     });
@@ -218,12 +269,10 @@ export async function runCvReadingWorkItem(
 
     if (final) {
       // The email's row is updated here, before the error is handed to the
-      // queue. `not_mine` means HR left the email out in the meantime, and
-      // then there is nothing to mark.
-      await reading.jobEmails.saveReading(tenantId, jobId, workRunId, emailId, {
-        status: "failed",
-        error: plan.word,
-      });
+      // queue: one statement, for an email that failed at the fetch (still
+      // queued) or at the AI step (fetched). When HR left the email out in
+      // the meantime, there is nothing to mark.
+      await reading.jobEmails.markReadingFailed(tenantId, jobId, workRunId, emailId, plan.word);
       await closeReadingRoundIfDone(reading, tenantId, workRunId);
     }
 

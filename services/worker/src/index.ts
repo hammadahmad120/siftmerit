@@ -1,4 +1,5 @@
 import {
+  CandidateRepository,
   closeReadingRoundIfDone,
   createAiCaller,
   createCompanyMailboxes,
@@ -132,10 +133,14 @@ function start() {
 
   const jobs = new JobRepository(db);
 
+  // The one AI caller of this program: every AI call the worker makes goes
+  // through it, so each is checked and written to the cost log.
+  const ai = createAiCaller({ db, env, logger });
+
   // What a requirements draft needs: the AI caller, the job it reads and the
   // list it saves.
   const draft = {
-    ai: createAiCaller({ db, env, logger }),
+    ai,
     jobs,
     requirements: new JobRequirementRepository(db),
   };
@@ -162,7 +167,11 @@ function start() {
     redisUrl: env.REDIS_URL,
     onTrouble: createQueueTroubleLogger(logger),
   });
-  const reading = { jobs, jobEmails, connections, mailboxes, workRuns, logger, speed };
+  //
+  // And for the AI step that follows the fetch: the AI caller, and the
+  // candidates the answers are saved as.
+  const candidates = new CandidateRepository(db);
+  const reading = { jobs, jobEmails, connections, mailboxes, workRuns, logger, speed, ai, candidates };
 
   // The adding side of the mail search queue. The worker needs it too: the
   // item of one page queues the item of the next. When Redis is away, adding
@@ -217,10 +226,13 @@ function start() {
     // for good fails its own email and never the round. Then the round is
     // closed if that email was its last one.
     async (ids, workerLost) => {
-      await jobEmails.saveReading(ids.tenantId, ids.jobId, ids.workRunId, ids.emailId, {
-        status: "failed",
-        error: workerLost ? "worker_lost" : "work_failed",
-      });
+      await jobEmails.markReadingFailed(
+        ids.tenantId,
+        ids.jobId,
+        ids.workRunId,
+        ids.emailId,
+        workerLost ? "worker_lost" : "work_failed",
+      );
       await closeReadingRoundIfDone(reading, ids.tenantId, ids.workRunId);
     },
   );

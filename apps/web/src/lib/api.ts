@@ -593,7 +593,10 @@ export type JobReading = {
     waiting: number;
     /** Picked by the round that is running. */
     queued: number;
-    /** The text of their files is saved. */
+    /**
+     * The text of their files is saved, and the AI has not read them yet.
+     * In work while a round runs; outside a round, taken by the next one.
+     */
     fetched: number;
     /** Failed on every try. */
     failed: number;
@@ -601,6 +604,12 @@ export type JobReading = {
     notInMailbox: number;
     /** Fetched, and none of their files has text. Final: HR reads them in the mailbox. */
     couldNotRead: number;
+    /** Read by the AI as a CV: each is a candidate. */
+    candidates: number;
+    /** Read by the AI, and no CV. */
+    notACv: number;
+    /** An older CV of an applicant whose newer CV was read. */
+    duplicates: number;
   };
   /** The job's newest round, or null when none was ever started. */
   round: ReadingRound | null;

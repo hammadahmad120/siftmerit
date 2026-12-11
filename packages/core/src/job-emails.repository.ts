@@ -196,7 +196,6 @@ export type EmailReadingEnding =
   | { status: "fetched"; files: NewJobEmailFile[] }
   /** None of `files` has text; each of them says why, and `reason` says it for the email. */
   | { status: "could_not_read"; reason: JobEmailCouldNotRead; files: NewJobEmailFile[] }
-  | { status: "failed"; error: EmailReadingError }
   | { status: "not_in_mailbox" };
 
 /** What a work item needs to know of its email before it fetches it. */
@@ -309,6 +308,17 @@ function toLeaveOutResult(fn: string, data: unknown): LeaveOutResult {
   }
   throw new Error(`${fn} gave an answer that is not one of its forms`);
 }
+
+/**
+ * Which emails a round picks. `waiting` is every email that is still to be
+ * read: one that waits, and one that stopped at `fetched`, which happens
+ * when its work item was lost after the fetch. Such an email is fetched
+ * anew, which costs nothing. `failed` is what a "Try again" takes.
+ */
+const PICKED_STATUSES = {
+  waiting: ["waiting", "fetched"],
+  failed: ["failed"],
+} as const satisfies Record<"waiting" | "failed", readonly EmailReadingStatus[]>;
 
 /** The last email of a line a page already shows. */
 export type JobEmailInGroupCursor = {
@@ -536,9 +546,10 @@ export class JobEmailRepository {
   // -------------------------------------------------------------------------
 
   /**
-   * The IDs of the oldest emails of a job that are in and have one reading
-   * status, at most `limit` of them. With `waiting` these are the emails a
-   * round reads next; with `failed`, the ones a "Try again" takes.
+   * The IDs of the oldest emails of a job that are in and are of one kind,
+   * at most `limit` of them. With `waiting` these are the emails a round
+   * reads next; with `failed`, the ones a "Try again" takes. See
+   * `PICKED_STATUSES`.
    *
    * It only reads. An email can change between this and `markQueued`, for
    * example when HR leaves it out in that moment; `markQueued` looks again.
@@ -553,7 +564,7 @@ export class JobEmailRepository {
     const { data, error } = await forTenant(this.db, tenantId)
       .select("job_emails", "id")
       .eq("job_id", jobId)
-      .eq("reading_status", status)
+      .in("reading_status", PICKED_STATUSES[status])
       .is("left_out_at", null)
       .order("received_at", { ascending: true })
       .order("id", { ascending: true })
@@ -568,8 +579,9 @@ export class JobEmailRepository {
    * these may be put into the queue.
    *
    * An email is marked only when it still is as it was picked: of this job,
-   * in, and at the status `from`. One that HR left out since it was picked,
-   * or that another program took, is passed over. It is one statement, so an
+   * in, and of the kind `from` (see `PICKED_STATUSES`). One that HR left out
+   * since it was picked, or that another program took, is passed over. It
+   * is one statement, so an
    * email is either marked for this round or not at all.
    *
    * `runId` is the round's row in `work_runs`, which must exist already. The
@@ -593,7 +605,7 @@ export class JobEmailRepository {
         reading_changed_at: new Date().toISOString(),
       })
       .eq("job_id", jobId)
-      .eq("reading_status", from)
+      .in("reading_status", PICKED_STATUSES[from])
       .is("left_out_at", null)
       .in("id", emailIds)
       .select("id");
@@ -648,12 +660,7 @@ export class JobEmailRepository {
       p_run_id: runId,
       p_email_id: emailId,
       p_status: ending.status,
-      p_error:
-        ending.status === "failed"
-          ? ending.error
-          : ending.status === "could_not_read"
-            ? ending.reason
-            : null,
+      p_error: ending.status === "could_not_read" ? ending.reason : null,
       p_files:
         ending.status === "fetched" || ending.status === "could_not_read"
           ? ending.files.map((file) => ({
@@ -696,17 +703,6 @@ export class JobEmailRepository {
 
     if (error) throw toDatabaseError("job_emails return queued to waiting", error);
     return (data ?? []).length;
-  }
-
-  /** How many emails of a round are still queued. 0 means the round has nothing left to do. */
-  async countQueuedInRound(tenantId: string, runId: string): Promise<number> {
-    const { count, error } = await forTenant(this.db, tenantId)
-      .count("job_emails")
-      .eq("reading_run_id", runId)
-      .eq("reading_status", "queued");
-
-    if (error) throw toDatabaseError("job_emails count queued in round", error);
-    return count ?? 0;
   }
 
   /**

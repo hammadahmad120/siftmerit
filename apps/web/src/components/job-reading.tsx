@@ -75,14 +75,44 @@ function whyRoundFailed(error: string | null): ReactNode {
   return "The reading stopped because something went wrong on our side.";
 }
 
-/** The counts as one line: "Fetched 20 of 22 · 1 could not be read · 1 waiting". */
+/** Whether the job's newest round is not over: it runs, or it has stopped moving. */
+function roundUnfinished(reading: JobReading): boolean {
+  return reading.round?.status === "running" || reading.round?.status === "stopped";
+}
+
+/**
+ * How many emails the next round can take: those that wait, and, when no
+ * round is in work, those whose text is saved and that the AI has not read.
+ * While a round runs, such an email is in work and not waiting.
+ */
+function waitingToRead(reading: JobReading): number {
+  const { counts } = reading;
+  return counts.waiting + (roundUnfinished(reading) ? 0 : counts.fetched);
+}
+
+/**
+ * The counts as one line: "Read 23 of 23 · 20 candidates · 1 not a CV ·
+ * 1 duplicate · 1 could not be read". An email counts as read once the
+ * product is finished with it, whatever the result.
+ */
 function countsLine(reading: JobReading): string {
   const { counts } = reading;
-  const parts = [`Fetched ${counts.fetched} of ${counts.in}`];
+  const read =
+    counts.candidates + counts.notACv + counts.duplicates + counts.couldNotRead + counts.notInMailbox;
+  const waiting = waitingToRead(reading);
+
+  const parts = [`Read ${read} of ${counts.in}`];
+  if (counts.candidates > 0) {
+    parts.push(`${counts.candidates} ${counts.candidates === 1 ? "candidate" : "candidates"}`);
+  }
+  if (counts.notACv > 0) parts.push(`${counts.notACv} not a CV`);
+  if (counts.duplicates > 0) {
+    parts.push(`${counts.duplicates} ${counts.duplicates === 1 ? "duplicate" : "duplicates"}`);
+  }
   if (counts.couldNotRead > 0) parts.push(`${counts.couldNotRead} could not be read`);
   if (counts.failed > 0) parts.push(`${counts.failed} had a problem`);
   if (counts.notInMailbox > 0) parts.push(`${counts.notInMailbox} no longer in the mailbox`);
-  if (counts.waiting > 0) parts.push(`${counts.waiting} waiting`);
+  if (waiting > 0) parts.push(`${waiting} waiting`);
   return parts.join(" · ");
 }
 
@@ -95,7 +125,9 @@ function countsLine(reading: JobReading): string {
  *
  * What a round does today: the worker fetches each email from the mailbox
  * and saves the text of its PDF and Word files. An email with no file that
- * has text is counted as "could not be read". No AI reads anything yet.
+ * has text is counted as "could not be read". Every other email is read by
+ * AI: it becomes a candidate with a fact sheet, or is counted as "not a CV"
+ * or as a duplicate. The candidates themselves are shown by a later task.
  *
  * The click only asks the API to start a round, and the API answers at
  * once. The work happens in the worker, so while a round runs the page asks
@@ -238,18 +270,18 @@ export function JobReadingStep() {
           {whyRoundFailed(round.error)} {countsLine(reading)}.
         </>
       );
-    } else if (round === null) note = `${emails(reading.counts.waiting)} waiting to be read.`;
+    } else if (round === null) note = `${emails(waitingToRead(reading))} waiting to be read.`;
     else note = `${countsLine(reading)}.`;
   }
 
-  const waiting = reading?.counts.waiting ?? 0;
+  const waiting = reading ? waitingToRead(reading) : 0;
   const next = Math.min(waiting, reading?.roundSize ?? waiting);
-  const unfinished = round?.status === "running" || round?.status === "stopped";
+  const unfinished = reading !== null && roundUnfinished(reading);
 
   return (
     <StepPlaceholder
       step="reading"
-      openText="This step is open, and its first part is built: a round fetches each email and saves the text of its CV files. Reading by AI comes with a later task."
+      openText="This step is open, and its first parts are built: a round fetches each email, and AI reads its CV into a candidate with a fact sheet. The candidates are shown with a later task."
       bar={{
         note,
         action: {

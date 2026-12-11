@@ -8,8 +8,11 @@
 //
 // The two functions here end a round. They are plain statements, not a
 // database function: each is safe to run twice, and a program that dies
-// between two statements leaves a round with no queued email, which the
+// between two statements leaves a round with no email in work, which the
 // next start closes.
+//
+// An email of a round is "in work" while it is queued, or fetched with the
+// AI step still to come. A round is done when none of its emails is.
 
 import type { JobEmailRepository } from "../job-emails.repository.js";
 import type { WorkRunError, WorkRunRepository } from "../work-runs.repository.js";
@@ -38,17 +41,20 @@ export const CV_READING_STALE_AFTER_MS = 5 * 60 * 1000;
 export const CV_READING_EMPTY_ROUND_AFTER_MS = 60 * 1000;
 
 type RoundDeps = {
-  jobEmails: Pick<JobEmailRepository, "countQueuedInRound" | "returnQueuedToWaiting">;
+  jobEmails: Pick<JobEmailRepository, "countUnfinishedInRound" | "returnQueuedToWaiting">;
   workRuns: Pick<WorkRunRepository, "markDone" | "markFailed">;
 };
 
 /**
- * Marks a round done when none of its emails is queued any more. Answers
- * whether it closed the round.
+ * Marks a round done when none of its emails is in work any more: none is
+ * queued, and none is fetched and waits for its AI step. Answers whether it
+ * closed the round.
  *
  * Every work item calls this after it has saved how its email ended. Each
  * item counts after its own save, so the item that saves last finds nothing
- * queued and closes the round, also when several finish in the same moment.
+ * in work and closes the round, also when several finish in the same
+ * moment. An item whose email is fetched and whose AI call is still on its
+ * way keeps the round open.
  *
  * It must not be called for a round whose emails are not marked yet: a
  * round has no queued email in the moment between its row being saved and
@@ -59,8 +65,8 @@ export async function closeReadingRoundIfDone(
   tenantId: string,
   runId: string,
 ): Promise<boolean> {
-  const queued = await deps.jobEmails.countQueuedInRound(tenantId, runId);
-  if (queued > 0) return false;
+  const inWork = await deps.jobEmails.countUnfinishedInRound(tenantId, runId);
+  if (inWork > 0) return false;
   return deps.workRuns.markDone(tenantId, runId);
 }
 
@@ -69,7 +75,8 @@ export async function closeReadingRoundIfDone(
  * email: the mailbox cannot be read, the job is not open any more, the
  * queue could not take the items. The emails still queued go back to
  * waiting, so the next round picks them again, and the round is marked
- * failed with the reason.
+ * failed with the reason. An email that is fetched already stays as it is:
+ * its item finishes it, or the next round picks it too.
  *
  * The emails first, the round second. If the program dies in between, the
  * emails already wait and the round is left with nothing queued. The other

@@ -69,7 +69,7 @@ export type CvReadingDeps = {
   jobs: Pick<JobRepository, "findById">;
   jobEmails: Pick<
     JobEmailRepository,
-    "findForReading" | "saveReading" | "countQueuedInRound" | "returnQueuedToWaiting"
+    "findForReading" | "saveReading" | "countUnfinishedInRound" | "returnQueuedToWaiting"
   >;
   connections: Pick<MailboxConnectionRepository, "find">;
   mailboxes: Pick<CompanyMailboxes, "getEmail">;
@@ -86,6 +86,11 @@ export type FetchEmailResult =
    * signature too: what the call cost at Gmail.
    */
   | { outcome: "fetched"; files: number; withText: number; downloaded: number }
+  /**
+   * An earlier try of this item fetched the email and saved its text, and
+   * failed at a later step. Nothing was asked of the mailbox this time.
+   */
+  | { outcome: "already_fetched" }
   /**
    * The email was fetched and none of its files has text. Saved as its
    * result, with `reason`; nothing reads it a second time. `files` were
@@ -169,8 +174,9 @@ export function filesToKeep(email: FetchedEmail, brokenIsFinal: boolean): NewJob
  * "could not be read" when none has.
  *
  * It is safe to run twice. The save happens only while the email is still
- * queued for this round, so a second run after a save changes nothing, and
- * neither does a run for an email that HR left out in the meantime.
+ * queued for this round, so a second run after a save changes nothing and
+ * answers `already_fetched`, and a run for an email that HR left out in the
+ * meantime changes nothing either.
  *
  * It throws when another try can find things well again: a `MailboxError`
  * (with "a second try can help: yes or no"), a `FileNotReadError`, or a
@@ -201,14 +207,13 @@ export async function fetchJobEmail(
   // Looked at before the mailbox is asked, so an email HR left out a moment
   // ago costs no call. The save looks again, as one step with the saving.
   const email = await deps.jobEmails.findForReading(tenantId, jobId, emailId);
-  if (
-    !email ||
-    email.reading_status !== "queued" ||
-    email.reading_run_id !== workRunId ||
-    email.left_out_at !== null
-  ) {
+  if (!email || email.reading_run_id !== workRunId || email.left_out_at !== null) {
     return { outcome: "not_mine" };
   }
+  // The text is saved already: this is a second try of the item, after its
+  // AI step failed. The fetch is not repeated.
+  if (email.reading_status === "fetched") return { outcome: "already_fetched" };
+  if (email.reading_status !== "queued") return { outcome: "not_mine" };
 
   const stop = async (reason: WorkRunError): Promise<FetchEmailResult> => {
     await stopReadingRound(deps, tenantId, workRunId, reason);
