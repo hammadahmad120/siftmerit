@@ -16,6 +16,7 @@
     "company:add-user": "npm run company:add-user --workspace @siftmerit/api --",
     "ai:check": "npm run ai:check --workspace @siftmerit/api --",
     "requirements:try": "npm run requirements:try --workspace @siftmerit/api --",
+    "masking:show": "npm run masking:show --workspace @siftmerit/api --",
     "test-set:send": "npm run test-set:send --workspace @siftmerit/worker --",
     "typecheck": "npm run typecheck --workspaces --if-present",
     "test": "npm run test --workspaces --if-present",

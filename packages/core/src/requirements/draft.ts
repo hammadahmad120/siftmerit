@@ -199,10 +199,11 @@ export async function draftRequirements(
       traceId: input.traceId,
       instructions: INSTRUCTIONS,
       // Typed by HR, so still text from outside: it goes in as data, between
-      // the markers, and never into the instructions.
+      // the markers, and never into the instructions. A job description
+      // is no text of a person, so it is not masked.
       data: [
-        { label: "job_title", text: job.title },
-        { label: "job_description", text: job.description },
+        { label: "job_title", text: job.title, mask: false },
+        { label: "job_description", text: job.description, mask: false },
       ],
       answer: { name: "requirements_draft", schema: draftAnswerSchema },
       check: (given) => {

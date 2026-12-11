@@ -213,6 +213,15 @@ export type JobEmailNotReadRow = {
   reading_error: string | null;
 };
 
+/** One saved file of a job's emails that has text, as the masking command reads it. */
+export type JobEmailFileTextRow = {
+  email_id: string;
+  /** The file's place among the email's kept files, from 1. */
+  position: number;
+  file_name: string;
+  text: string;
+};
+
 /**
  * How a "Leave out" or a "Put back" ended.
  *
@@ -706,6 +715,29 @@ export class JobEmailRepository {
 
     if (error) throw toDatabaseError("job_emails list could not read", error);
     return (data ?? []) as JobEmailNotReadRow[];
+  }
+
+  /**
+   * The saved files of a job's emails that have text, with the text: `limit`
+   * rows from place `offset` on, always in the same order. It only reads.
+   * `jobId` must have the form of an ID.
+   */
+  async listFileTexts(
+    tenantId: string,
+    jobId: string,
+    offset: number,
+    limit: number,
+  ): Promise<JobEmailFileTextRow[]> {
+    const { data, error } = await forTenant(this.db, tenantId)
+      .select("job_email_files", "email_id, position, file_name, text")
+      .eq("job_id", jobId)
+      .not("text", "is", null)
+      .order("email_id", { ascending: true })
+      .order("position", { ascending: true })
+      .range(offset, offset + limit - 1);
+
+    if (error) throw toDatabaseError("job_email_files list texts", error);
+    return (data ?? []) as JobEmailFileTextRow[];
   }
 
   /**

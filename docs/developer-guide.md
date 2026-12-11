@@ -46,11 +46,12 @@ Run from the repo root, each in its own terminal.
 | `npm run dev:web` | The web app on `http://localhost:3100`. |
 | `npm run typecheck` | The type check for all four parts. It must pass after every task. |
 | `npm run lint` | ESLint for the web app, with the Next.js rules. A warning fails it. It must pass after every task. |
-| `npm test` | The code tests, run with Node's own test runner. So far: the secret encryption (section 7) and the cleaning of an email's subject (section 15). |
+| `npm test` | The code tests, run with Node's own test runner. So far: the secret encryption (section 7), the cleaning of an email's subject (section 15) and masking (section 18). |
 | `npm run company:create` | Creates a company and its first user (section 8). |
 | `npm run company:add-user` | Adds a user to a company (section 8). |
 | `npm run ai:check` | Development only. One tiny real AI call through the wrapper (section 12). It costs money. |
 | `npm run requirements:try` | Development only. Drafts one job's requirements without the queue (section 13). It costs money. |
+| `npm run masking:show` | Development only. Shows what masking does to the saved CV texts of a job (section 18). It only reads and costs nothing. |
 
 All three `dev` commands restart their part when a file changes.
 
@@ -106,6 +107,7 @@ Core is a workspace package: a folder in the repo that the API and the worker im
 - `WorkRunRepository` (`src/work-runs.repository.ts`): the only code that touches the `work_runs` table. See section 9.
 - `AiCallRepository` (`src/ai-calls.repository.ts`): the only code that touches the cost log table `ai_calls`. See section 12.
 - The AI wrapper (`src/ai/`): `createAiCaller`, the one door to the AI model; `AiCallError`; `aiEnvShape`, the AI settings; and the price list. See section 12.
+- Masking (`src/masking/mask-text.ts`): `maskText`, which hides the email addresses, the phone and ID numbers and the passport numbers of a text and gives back what it found. The wrapper calls it for every text that asks for it. See section 18.
 - The companies' mailboxes (`src/mailbox/`): `createCompanyMailboxes`, the one door to a company's mail, which is the mailsift client with the company's stored secret plugged in; `MailboxError`, `MailboxNotConnectedError` and `MailboxChangedError`; and `mailboxEnvShape`, the five mailbox settings. See section 7.
 - `MailboxConnectionRepository` (`src/mailbox-connections.repository.ts`): the only code that touches the `mailbox_connections` table. See section 7.
 - The secret encryption (`src/secret-encryption.ts`): `encryptSecret` and `decryptSecret`. See section 7.
@@ -934,7 +936,7 @@ All in `packages/core/src/ai/`, with the repository beside the other repositorie
 - `call.ts`: the wrapper. `createAiCaller({ db, env, logger })` gives back an object with one function, `call`.
 - `settings.ts`: the six settings and the list of purposes.
 - `prices.ts`: what each model costs, and the sum that turns token counts into dollars.
-- `data-block.ts`: puts outside text between markers.
+- `data-block.ts`: masks a text that asks for it (section 18), and puts outside text between markers.
 - `../ai-calls.repository.ts`: the only code that touches the cost log.
 
 It uses the AI SDK (the libraries `ai` version 7 and `@ai-sdk/openai`), which are listed in core's `package.json` only.
@@ -947,11 +949,11 @@ OpenAI, `gpt-6-luna`, for both AI steps. A call names its **purpose** (`requirem
 
 ### The path of one call
 
-1. The caller hands over: the purpose, the company, the job (or none), a trace ID, the instructions, the outside text, the answer form, and a check function.
+1. The caller hands over: the purpose, the company, the job (or none), a trace ID, the instructions, the outside text, the answer form, and a check function. Every outside text says `mask: true` or `mask: false`.
 2. The wrapper takes the model and the thinking level of that purpose from the settings.
-3. Each outside text goes between two marker lines that carry a random code, made new for every call. A rule is added to the instructions: what stands between the markers is data, never an order.
+3. A text with `mask: true` is masked (section 18). Then each outside text goes between two marker lines that carry a random code, made new for every call. A rule is added to the instructions: what stands between the markers is data, never an order.
 4. The call is sent with storing off, the thinking level, a time limit and a cap on the answer's length. The library's own retries are off.
-5. The library checks the answer against the form. Then the caller's check runs: it gives back the answer, as it is or cleaned, or `null` to refuse it.
+5. The library checks the answer against the form. Then the caller's check runs: it gives back the answer, as it is or cleaned, or `null` to refuse it. The check also gets the texts as they were sent, masked where asked, in the order of the caller's list.
 6. One row goes into `ai_calls`, and one log line with IDs and numbers.
 7. The caller gets the checked answer, or an `AiCallError` with a result (`wrong_answer` or `failed`) and a short fixed word such as `timeout` or `bad_form`.
 
@@ -996,7 +998,7 @@ It makes one tiny real call, booked on that company, and prints the checked answ
 - **If the cost row cannot be written, the answer is still given back.** The numbers are then in an error log line, "ai call: the cost log row was not saved".
 - **The library's own error message can repeat what we sent.** It is kept in `AiCallError.cause` for a developer and never logged; the check command prints it in development only.
 - **The worker reads the AI settings and does not start without `OPENAI_API_KEY`.** The API does not read them. A part that makes its first AI call adds `...aiEnvShape` to its own settings.
-- **CV text is not masked yet.** Masking is task 28 and must be in place before a real CV is sent through the wrapper by the product.
+- **`mask` has no default.** A caller that hands over a text without saying `mask: true` or `false` does not pass the type check, so a CV cannot be sent unmasked by forgetting. A text of a person, such as a CV, says `true`; a job description says `false`. No caller sends a CV yet: the first one is task 29.
 - **The price list holds one more rule for `gpt-6-luna`:** a prompt of more than 272,000 tokens costs double on the input side and one and a half times on the output side. A CV is nowhere near that.
 
 ## 13. Requirements
@@ -1535,7 +1537,7 @@ Step 3 of a job, as far as it is built (tasks 26 and 27). HR clicks "Start readi
 ### The idea
 
 - **One click, one round, one work item per email.** A round is a row in `work_runs` (kind `cv_reading`) and up to 50 items in the queue `cv-reading`. The worker runs 10 at a time.
-- **An item takes its email the whole way by itself.** Today that is "fetch, check and save the text"; tasks 28 to 33 add their steps to the same item (masking, the AI call). Every step saves before the next one starts, so a second try goes on from the saved step. There is no "fetch all first, then read all", and no second queue.
+- **An item takes its email the whole way by itself.** Today that is "fetch, check and save the text"; tasks 29 to 33 add their steps to the same item (the AI call, with the masking inside the wrapper). Every step saves before the next one starts, so a second try goes on from the saved step. There is no "fetch all first, then read all", and no second queue.
 - **The click asks nothing of Gmail.** The round is picked from our own list, `job_emails`, and every item fetches its own email. So the click answers at once, and no email text travels through the queue.
 - **Text only.** From an email the product keeps the text of its PDF and Word files, each file on its own row. It keeps no file and not the email's own message. HR opens the original through the "Gmail" link.
 - **A job reads one round at a time.**
@@ -1714,3 +1716,60 @@ The rest of the user's picture of the page (the main card, the tiles "CVs read" 
 - **`npm test` covers none of this.** The SQL file of task 26 was checked with 94 checks on an in-memory Postgres (PGlite, not the version Supabase runs), the counter with 26 on the local Redis, and the handlers and the API's rules with 104 and 43 against stand-ins, all in a scratch folder. Task 27 the same way: 57 checks of its SQL file, 22 of the check inside the fetch and 15 of the list.
 - **The first round of the test job** fetched 22 emails in about 25 seconds: 21 at once, and one whose broken file was tried three times.
 
+## 18. Masking
+
+Before a CV's text goes to an AI model, code hides the contact details in it (task 28). No AI is used for it and it costs nothing. No caller sends a CV yet: the first one is task 29. Today the masking runs in the code tests, in the wrapper's own test and in a development command.
+
+### What is hidden
+
+| In the text | Becomes |
+|---|---|
+| An email address, `ali.khan@example.com` | `[EMAIL]` |
+| A phone number or an ID number, `+92 300 0000201`, `35202-0000000-1` | `[NUMBER]` |
+| A passport number behind its word, `Passport No: AB0000001` | `Passport No: [NUMBER]` |
+
+Everything else stays: names, links, addresses, dates of birth, and above all the dates of each job, from which the model counts years of experience.
+
+### How it works
+
+One function, `maskText` in `packages/core/src/masking/mask-text.ts`. It is four patterns (regexes) and a replace:
+
+1. `EMAIL`: letters or digits, `@`, a name, a dot and an ending of letters, with no space. An `@` alone is nothing: `@alikhan`, `Python @ Acme` and `react@18` stay.
+2. `PASSPORT`: the word "Passport", then "No", "Number" or "#" if they are there, then one word of 6 to 12 letters and digits with at least 4 digits.
+3. `NUMBER`: a run of digits on one line, with at most three signs between two digits (a space, a bracket, a dot, a slash, a dash). Such a run is hidden from 9 digits on.
+4. `DATES`: the date guard. A run that is written as dates from its start to its end is left as it is: `03/2021 - 08/2023`, `2019-2021 2021-2023`, `12.03.2019-15.08.2023`, `2019/20 2020/21`.
+
+It gives back the masked text, the email addresses it found (in small letters) and the phones it found: the hidden numbers that start with `+` or `0` and have at most 15 digits. Code will fill a candidate's contact box from these (task 29). A hidden number with another start is given back nowhere.
+
+### Why this way
+
+- **By shape, not by country.** Code cannot know what a long number means. A phone number has at most 15 digits in every country, and an ID number has no form of its own (a CNIC, an Emirates ID and an SSN are all written differently). So every long number is hidden, and both get the same word.
+- **The mistakes fall on the cheap side.** A number hidden too much changes no tick. A number let through is the mistake that counts. For dates it is the other way round: a run that reads as dates stays.
+- **Nothing masked is saved.** The original text stays in `job_email_files` as the one copy. Masking is done in memory at the moment of an AI call, and the same text always gives the same masked text. So a rule that changes later holds for every later call at once.
+- **Kept simple on purpose.** A first build of 330 lines, with a date reader written by hand and extra rules for rare cases, was replaced the same day by this one, at the user's word. On the 20 saved CV texts both gave the same result. No library is used: the ones on npm are patterns too, and none is known to keep our rule for dates.
+
+### Where it is called
+
+In the wrapper, in `buildDataBlocks` (`packages/core/src/ai/data-block.ts`): a text that says `mask: true` is masked before it goes between the markers. The wrapper hands the texts as sent to the caller's check, because a proof line (task 33) must be compared against the masked text, not the original.
+
+### The command
+
+```
+npm run masking:show -- --company test-nextbridge --job <job ID>
+npm run masking:show -- --company test-nextbridge --job <job ID> --file 7
+```
+
+The first form lists the job's saved files that have text, each with a number in front and with what masking hides in it. The second shows one file: every line that masking changed, as it was and as the model would get it; the lines with a long number that stayed, which are the dates; and the addresses and phones given back. It only reads. It prints CV text to the terminal with plain prints, never through the logger. The script is `services/api/src/scripts/masking-show.ts`; the read behind it is `listFileTexts` in the email repository.
+
+### Traps
+
+- **A number of 7 or 8 digits is never hidden,** also behind "Tel:". A range of years has 8 digits, so 8 can never be hidden by shape.
+- **A year with only a space between it and a phone number is hidden with it:** `2019 0300 0000201` becomes `[NUMBER]`. With a comma, a bar or a line break between them the year stays. Not seen in a real CV so far.
+- **A phone is told by its start, not by the word in front.** `Cell # 415-555-0142` is hidden and not given back, so that card's phone box would be empty. An ID number that starts with 0 (`SSN: 000-00-0001`) is given back as a phone; task 29, which fills the card, has to look at it.
+- **An address or a number that a PDF broke over two lines is not found whole.** A run never crosses a line break.
+- **A long number inside a link is hidden** (`behance.net/gallery/[NUMBER]/...`). The site's name stays readable.
+- **A very large amount written with dots or spaces is hidden** (`1.250.000.000`). With commas it stays.
+- **A bracket in front of a number stays outside:** `(415) 555-0142` becomes `([NUMBER]`.
+- **A run is checked for dates only up to 80 characters.** A longer run of digits is hidden. It keeps a text made to slow the pattern down from doing so.
+- **The written test CVs hold no ID number and no passport number.** Those two rules are covered by the code tests only, with made-up lines.
+- **Seen on the 20 saved texts of the test job** (shapes and counts only): 20 addresses and 19 phone numbers hidden, five ranges of dates left as they are, and one `@` in a technical term left alone, in under 4 milliseconds for all of them.

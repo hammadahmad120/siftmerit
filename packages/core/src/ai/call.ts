@@ -3,15 +3,15 @@
 //
 //   - the model and its thinking level come from the settings, by purpose
 //   - text from outside is handed over as data, never as instructions
+//   - a text of a person, such as a CV, has its contact details hidden first
 //   - the provider is told not to keep the call (`store: false`)
 //   - the answer has a fixed form, and code checks it before it is passed on
 //   - every call is written to the cost log, also one that failed
 //   - log lines hold IDs and numbers only, never the text
 //
-// Not here yet, on purpose: hiding names and contact details before the call
-// (task 28), and trying again when the provider says "slow down" together
-// with the limit on calls side by side (task 30). Until then a call is tried
-// once, and a second try is the work item's own retry.
+// Not here yet, on purpose: trying again when the provider says "slow down"
+// together with the limit on calls side by side (task 30). Until then a call
+// is tried once, and a second try is the work item's own retry.
 
 import { createOpenAI, type OpenAILanguageModelResponsesOptions } from "@ai-sdk/openai";
 import type { SupabaseClient } from "@supabase/supabase-js";
@@ -37,7 +37,10 @@ export type AiCallInput<Answer> = {
   traceId: string;
   /** Our own words to the model: what to do and how. Never holds outside text. */
   instructions: string;
-  /** Every text that comes from outside: a CV, an email, a job description. */
+  /**
+   * Every text that comes from outside: a CV, an email, a job description.
+   * Each says whether it is masked before it is sent; a CV always is.
+   */
   data: OutsideText[];
   /** The form of the answer. `name` is a short word for it, such as "cv_read". */
   answer: { name: string; schema: z.ZodType<Answer> };
@@ -45,8 +48,12 @@ export type AiCallInput<Answer> = {
    * The check by code, run after the form is right. It gives back the answer
    * (as it is, or cleaned) to accept it, or `null` to refuse it.
    * Example: "is every proof line really a line of the CV?"
+   *
+   * `sent` holds the texts of `data` as the model got them, masked where
+   * asked, in the same order. A proof line is compared against these, not
+   * against the original.
    */
-  check?: (answer: Answer) => Answer | null;
+  check?: (answer: Answer, sent: readonly string[]) => Answer | null;
   /** The longest answer allowed, in tokens. */
   maxOutputTokens?: number;
 };
@@ -148,7 +155,7 @@ export function createAiCaller(deps: { db: SupabaseClient; env: AiEnv; logger: L
 
       // The form is right here: the library checked it against the schema.
       // Now the caller's own check by code.
-      const checked = input.check ? input.check(reply.output) : reply.output;
+      const checked = input.check ? input.check(reply.output, blocks.sent) : reply.output;
       if (checked === null) failure = new AiCallError("wrong_answer", "check_failed");
       else answer = checked;
     } catch (error) {

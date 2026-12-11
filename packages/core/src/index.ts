@@ -108,6 +108,7 @@ export type {
   JobEmailCounts,
   JobEmailFileKind,
   JobEmailFileNoText,
+  JobEmailFileTextRow,
   JobEmailForReading,
   JobEmailGroupCursor,
   JobEmailGroupRow,
