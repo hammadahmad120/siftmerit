@@ -102,6 +102,8 @@ Core is a workspace package: a folder in the repo that the API and the worker im
 - `JobEmailRepository` (`src/job-emails.repository.ts`): the only code that touches the `job_emails` table. It adds, counts and reads the list, and changes two things only: the mark "left out", through two database functions, and the reading status. It never deletes an email. The text of an email's files, in `job_email_files`, is written through it too, by one database function. See sections 14 to 17.
 - The mail search (`src/mail-search/search-page.ts`): `searchMailPage`, which asks the mailbox for one page of a job's emails and saves them; `mailSearchStart`, the first day a search asks for; and the limits of a search as named numbers. See section 14.
 - CV reading (`src/cv-reading/`): `fetchJobEmail`, which fetches one email of a round and saves the text of its files; `closeReadingRoundIfDone` and `stopReadingRound`, which end a round; and the numbers of a round. The rule "this is a PDF or Word file" is `cvFileKind` in `src/mail-search/cv-files.ts`, used by the search and the reading. See section 17.
+- The AI step of CV reading (`src/cv-reading/read-cv.ts`): `readJobEmailCv`, which hands the saved text of one email's files to the AI model and saves the result, and `checkCvAnswer`, the check by code on the answer. See section 19.
+- `CandidateRepository` (`src/candidates.repository.ts`): the only code that touches the `candidates` table, through one database function. See section 19.
 - The speed guard (`src/mailbox/mail-speed.ts`): `createMailSpeedGuard`, a counter in Redis that keeps the reading of one company's mailbox under Gmail's limit, and what a call costs in Gmail's units. See section 17.
 - `draftRequirements` and `checkDraft` (`src/requirements/draft.ts`): the instructions, the check by code and the function that drafts one job's requirements. See section 13.
 - `WorkRunRepository` (`src/work-runs.repository.ts`): the only code that touches the `work_runs` table. See section 9.
@@ -927,7 +929,7 @@ The product itself can only read mail; that is why sending is a separate script 
 
 ## 12. AI calls
 
-Every call to an AI model goes through one function in core, the wrapper. The product's first caller is the requirements draft (section 13), run by the worker. The other two callers are development commands: the check command at the end of this section, and `npm run requirements:try`.
+Every call to an AI model goes through one function in core, the wrapper. The product's first caller is the requirements draft (section 13), and since task 29 the second is the reading of a CV (section 19); the worker runs both. The other two callers are development commands: the check command at the end of this section, and `npm run requirements:try`.
 
 ### The pieces
 
@@ -991,7 +993,7 @@ It makes one tiny real call, booked on that company, and prints the checked answ
 - **A model must have a price in `prices.ts`.** The settings check refuses any other, so a cost is never unknown. A new model means one new entry there, read from the provider's price list.
 - **OpenAI retires models on short notice.** In November 2026 three cheap models on its price list were weeks from being switched off. Read its retirement list as well as its price list when choosing a model.
 - **The strict answer form allows no optional fields.** A field that can be empty is written as nullable (`z.string().nullable()`), not optional.
-- **The strict form takes a list of objects and a fixed list of words** (`z.array(z.object(...))`, `z.enum([...])`), seen with the requirements draft. It has no rule for a text's length or a list's size, so the caller's check by code keeps those. A nullable field has not been tried yet.
+- **The strict form takes a list of objects and a fixed list of words** (`z.array(z.object(...))`, `z.enum([...])`), seen with the requirements draft. It has no rule for a text's length or a list's size, so the caller's check by code keeps those. A nullable field works: the CV call has one, `totalYears` (`z.number().nullable()`), and all 44 calls of its first two rounds passed the form (2026-12-11).
 - **The answer's structure is not written in the instructions.** It travels in its own part of the request, as the schema. The instructions only say what the fields mean and how to choose between the allowed values.
 - **The wrapper tries a call once.** A second try is the work item's own retry. The retry on "slow down" and the limit on calls side by side come with task 30.
 - **A failed call can cost nothing and is still logged**, with zero tokens. A wrong answer costs its full price.
@@ -1532,12 +1534,12 @@ The frame around the steps knows the number as `job.emailsIn`. It gets it with t
 
 ## 17. CV reading: fetching the emails, and the free check
 
-Step 3 of a job, as far as it is built (tasks 26 and 27). HR clicks "Start reading", and the product reads the emails that are in, 50 at a time, oldest first. Today "reading" is two things in one step: fetch each email from the mailbox, look whether any of its PDF and Word files has text (the free check), and save the text. An email with no file that has text is finished as "could not be read". No AI reads anything yet, and no candidate is made. Of the step's page two pieces exist: its button with one line, and the tile "Could not be read".
+Step 3 of a job, as far as it is built (tasks 26, 27 and 29). HR clicks "Start reading", and the product reads the emails that are in, 50 at a time, oldest first. This section is the first step of the reading: fetch each email from the mailbox, look whether any of its PDF and Word files has text (the free check), and save the text. An email with no file that has text is finished as "could not be read". The second step, in which an AI model reads the saved text and a candidate is made, is section 19. Of the step's page two pieces exist: its button with one line, and the tile "Could not be read".
 
 ### The idea
 
 - **One click, one round, one work item per email.** A round is a row in `work_runs` (kind `cv_reading`) and up to 50 items in the queue `cv-reading`. The worker runs 10 at a time.
-- **An item takes its email the whole way by itself.** Today that is "fetch, check and save the text"; tasks 29 to 33 add their steps to the same item (the AI call, with the masking inside the wrapper). Every step saves before the next one starts, so a second try goes on from the saved step. There is no "fetch all first, then read all", and no second queue.
+- **An item takes its email the whole way by itself.** Today that is two steps: "fetch, check and save the text", and since task 29 the AI call that makes a candidate (section 19). Tasks 32 and 33 add their steps to the same item. Every step saves before the next one starts, so a second try goes on from the saved step. There is no "fetch all first, then read all", and no second queue.
 - **The click asks nothing of Gmail.** The round is picked from our own list, `job_emails`, and every item fetches its own email. So the click answers at once, and no email text travels through the queue.
 - **Text only.** From an email the product keeps the text of its PDF and Word files, each file on its own row. It keeps no file and not the email's own message. HR opens the original through the "Gmail" link.
 - **A job reads one round at a time.**
@@ -1550,14 +1552,17 @@ A column on the email's own row, `job_emails.reading_status`:
 |---|---|---|
 | `waiting` | Not read yet. Every email starts here | The next round picks the oldest of these that are in |
 | `queued` | Picked by a round; its item is in the queue or running | Its item moves it on |
-| `fetched` | The text of its files is saved, and at least one file has text: it passed the free check | Tasks 28 to 33 carry it on |
+| `fetched` | The text of its files is saved, and at least one file has text: it passed the free check | The same item goes on to the AI step. One that is left over, because its item was lost, is picked by the next round like a waiting one |
 | `failed` | Its item failed on all three tries; `reading_error` says why in a fixed word | Not picked by a round again. HR tries it again |
 | `not_in_mailbox` | The email was gone from the mailbox when its item asked | Nothing: a result, not a failure |
 | `could_not_read` | It was fetched, and none of its PDF and Word files has text; `reading_error` says why in a fixed word (`no_text`, `broken`, `too_big`, `no_file`) | Nothing: a result, and final. HR opens the email in Gmail |
+| `candidate` | The AI read it as a CV; a row of `candidates` points to it (section 19) | Nothing: a result, and final |
+| `not_a_cv` | The AI read it and it is no CV, such as an invoice. No candidate is made | Nothing: a result, and final |
+| `duplicate` | A newer CV of the same applicant in this job was read | Nothing: a result, and final |
 
-**Midway** means queued, fetched or failed: work was started, and the product is not finished with the email. **Finished** means the product has its result, whatever it is: today `not_in_mailbox` and `could_not_read`, and later tasks add theirs (a candidate, not a CV, skipped). The number HR will see, "Read 5 of 5", counts the finished emails. Until the AI step exists an email that passed the check stops at `fetched`, so the bar says "Fetched 21 of 22 · 1 could not be read".
+**Midway** means queued, fetched or failed: work was started, and the product is not finished with the email. **Finished** means the product has its result, whatever it is: `not_in_mailbox`, `could_not_read`, `candidate`, `not_a_cv` and `duplicate`. The number HR sees counts the finished emails: "Read 23 of 23 · 19 candidates · 1 not a CV · 2 duplicates · 1 could not be read".
 
-`reading_error` holds the reason of both statuses that have one: why a failed email failed, and why a `could_not_read` email could not be read. The column kept its name.
+`reading_error` holds the reason of both statuses that have one: why a failed email failed (a word of the fetch, or since task 29 `ai_failed` or `ai_answer_refused`), and why a `could_not_read` email could not be read. The column kept its name.
 
 `reading_run_id` names the round that picked the email last. A waiting email has none.
 
@@ -1566,7 +1571,7 @@ A column on the email's own row, `job_emails.reading_status`:
 | What | Where | Its job |
 |---|---|---|
 | `job_emails` reading columns, `job_email_files`, `save_job_email_reading`, the two "Leave out" functions | `supabase/migrations/20261210120000_job_email_reading.sql` | The status, the table of texts, the one new function, and the undo in "Leave out" |
-| `JobEmailRepository` | `packages/core/src/job-emails.repository.ts` | `findOldest`, `markQueued`, `findForReading`, `saveReading`, `returnQueuedToWaiting`, `countQueuedInRound`, `readingCounts`, `listCouldNotRead` |
+| `JobEmailRepository` | `packages/core/src/job-emails.repository.ts` | `findOldest`, `markQueued`, `findForReading`, `saveReading`, `returnQueuedToWaiting`, `countUnfinishedInRound`, `markReadingFailed`, `readingCounts`, `listCouldNotRead` |
 | The status `could_not_read`, the wider rule on `reading_error`, `save_job_email_reading` made anew | `supabase/migrations/20261210150000_job_email_could_not_read.sql` | Task 27: the database learns the new result. No table, no column, no change to the "Leave out" functions |
 | `fetchJobEmail`, `filesToKeep` | `packages/core/src/cv-reading/fetch-email.ts` | One email: look whether it is still to be read, ask the mailbox, tidy, check, save |
 | `checkEmailFiles`, `hasEnoughText`, `FILE_TEXT_MIN_CHARS` | `packages/core/src/cv-reading/free-check.ts` | The free check: "does any file have text", and from how many characters a text counts |
@@ -1587,7 +1592,7 @@ A column on the email's own row, `job_emails.reading_status`:
 | Address | Does |
 |---|---|
 | `GET /v1/jobs/:jobId/reading` | The counts of the emails that are in, by status, and the job's newest round: `running`, `stopped`, `done` or `failed` with a reason |
-| `POST /v1/jobs/:jobId/reading/start` | Starts a round of the oldest waiting emails. 202 when started. 200 with `started: false` and a reason when not: `round_running`, `round_stopped` or `nothing_to_read` |
+| `POST /v1/jobs/:jobId/reading/start` | Starts a round of the oldest emails still to be read: those that wait, and those left over at `fetched`. 202 when started. 200 with `started: false` and a reason when not: `round_running`, `round_stopped` or `nothing_to_read` |
 | `POST /v1/jobs/:jobId/reading/try-again` | The same for failed emails: the one named by `emailId`, or all. It has no button yet. It does not take a `could_not_read` email: that result is final |
 | `GET /v1/jobs/:jobId/reading/could-not-read` | The job's emails that are in and could not be read, oldest first, 50 a call: sender, file names, the time received, a Gmail link and the reason word. `?offset=50` gives the next ones, and `nextOffset` in the answer says whether there are any. It only reads |
 
@@ -1597,16 +1602,17 @@ The first three answer with counts and a round's state, never an email's subject
 
 1. The browser sends `POST /v1/jobs/<id>/reading/start`.
 2. The API checks the job and the mailbox, and that no round of the job is unfinished.
-3. It reads the IDs of the 50 oldest emails that are in and waiting (`findOldest`).
+3. It reads the IDs of the 50 oldest emails that are in and still to be read (`findOldest`): those that wait, and those left over at `fetched` because their item was lost. Such an email is fetched anew, which costs nothing.
 4. It saves the round's row in `work_runs`. The database allows a job one unfinished round, so of two clicks at the same moment one is refused.
-5. It marks the emails queued with one statement that looks again at "in" and "waiting" (`markQueued`). Only the emails that statement marked are read: one HR left out a moment ago is passed over.
+5. It marks the emails queued with one statement that looks again at "in" and at the status (`markQueued`). Only the emails that statement marked are read: one HR left out a moment ago is passed over.
 6. It queues one item per marked email in one call, each under the ID `<round ID>-<email ID>`, and answers 202.
 7. The worker takes an item and marks the round as moving (`markItemRunning`).
-8. `fetchJobEmail` reads the email's row. If it is not queued for this round any more, the item ends: nothing is asked of Gmail.
+8. `fetchJobEmail` reads the email's row. If it is not this round's any more, the item ends: nothing is asked of Gmail. If it is `fetched` already, this is a second try of the item after its AI step failed: the fetch is skipped (`already_fetched`), and the item goes on at step 11.
 9. It checks that the job is open and the connected mailbox is the job's. Then the item asks the speed guard for room, and steps aside when there is none.
 10. It asks mailsift for the email with its files as text and keeps the PDF and Word files. Then the free check looks at them: with at least one file that has text the status is `fetched`, with none it is `could_not_read` with a reason. `save_job_email_reading` saves the files' rows and that status as one step.
-11. The item looks whether any email of the round is still queued, and marks the round done when none is.
-12. The page asks `GET .../reading` every 3 seconds while the round runs.
+11. For a `fetched` email the item goes on to the AI step, `readJobEmailCv` (section 19), which ends the email as `candidate`, `not_a_cv` or `duplicate`.
+12. The item looks whether any email of the round is still in work (queued, or fetched with its AI step to come), and marks the round done when none is.
+13. The page asks `GET .../reading` every 3 seconds while the round runs.
 
 Steps 3 to 6 are plain statements, not a database function. Yesterday's reason for one step was two clicks picking the same 50; since the round is a row in `work_runs`, the rule of step 4 covers that.
 
@@ -1622,6 +1628,7 @@ Steps 3 to 6 are plain statements, not a database function. Yesterday's reason f
 | mailsift or Google did not answer, Gmail said "slow down", a pass was refused | Throws; the queue tries again after 5 and then 10 seconds. After the third try the email is `failed` with `mailbox_unreachable` |
 | mailsift refused the question for this email, or answered in an unknown form | The email is `failed` with `fetch_refused` at once |
 | A file came back as "could not be read" (`PARSE_FAILED`) | Not believed at once: the try counts as failed, and only on the last try is the file saved as `broken`. mailsift says the same word for a download from Gmail that failed |
+| The AI step failed: the model was away or slow, or its answer did not pass the check | Throws; the queue tries again, and the next try skips the fetch. After the third try the email is `failed` with `ai_failed` or `ai_answer_refused` |
 | The email is not queued for this round any more | Nothing |
 
 A failed email never fails the round. The other emails go on, and the round ends when none is queued.
@@ -1662,7 +1669,7 @@ The check and the save are one step, so no email is saved as `fetched` without h
 
 `save_job_email_reading` looks whether the email is still queued for the item's round, deletes the files an earlier fetch left, saves the new ones and sets the status. It locks the job's row first, as the "Leave out" functions do. As separate statements a "Leave out" click could land between the files and the status, and the text of an email HR had just left out would stay saved. It answers `saved` or `not_mine`, and a second run of the same item gets `not_mine`.
 
-Everything else about a round is code. That costs one thing: a program that dies between two statements can leave a round that says "running" with no queued email. The API closes such a round at the next start, or the next look at the job's reading, once it is older than a minute (`closeRoundLeftEmpty`); a round that is just being started has no queued email for a moment, which is why the minute.
+Everything else about a round is code, a failure included: an email that failed for good is marked by one statement, `markReadingFailed`, whether its item got as far as the fetch (`queued`) or as far as the AI step (`fetched`). That costs one thing: a program that dies between two statements can leave a round that says "running" with no email in work. The API closes such a round at the next start, or the next look at the job's reading, once it is older than a minute (`closeRoundLeftEmpty`); a round that is just being started has no queued email for a moment, which is why the minute.
 
 ### "Leave out" once reading has started
 
@@ -1700,11 +1707,11 @@ The rest of the user's picture of the page (the main card, the tiles "CVs read" 
 
 ### The button
 
-`JobReadingStep` keeps the placeholder's text and puts a button and one line into the bar. The button says "Start reading" the first time and "Read the next 12" after that. It is off while nothing waits or a round is unfinished. While a round runs the page asks for the state every 3 seconds, and that asking always ends: the round is done or failed; the API says it stopped; the page is left; the sign-in ended or the job is gone; or 10 minutes have passed, with a line that says to reload.
+`JobReadingStep` keeps the placeholder's text and puts a button and one line into the bar. The button says "Start reading" the first time and "Read the next 12" after that. It is off while nothing waits or a round is unfinished. "Waits" counts the waiting emails and, when no round is unfinished, those left over at `fetched`. The line counts the finished emails as read and names each result that has a number above 0. While a round runs the page asks for the state every 3 seconds, and that asking always ends: the round is done or failed; the API says it stopped; the page is left; the sign-in ended or the job is gone; or 10 minutes have passed, with a line that says to reload.
 
 ### Traps
 
-- **"Read" is not "fetched".** An email that passed the free check ends at `fetched`, which is midway, until the AI step exists. The finished results today are `not_in_mailbox` and `could_not_read`.
+- **"Read" is not "fetched".** `fetched` is midway: the text is saved and the AI step is still to come. While a round runs such an email is in work, and the round stays open for it. Outside a round it is left over, the bar counts it as waiting, and the next round picks it.
 - **mailsift's "could not be read" can be a failed download.** It is believed only on the third try, about 15 seconds after the first. Since "could not read" is final, a good file whose download failed three times stays `could_not_read` with `broken`, and only a repair by hand in the database reads it again. It closes when mailsift tells the two apart (an open point before the pilot).
 - **A page that is open while a code file is saved can show "The API cannot be reached" with the button off.** In development the API restarts and the page reloads its code at the same moment; the step treats a failed first load as final. A reload of the page repairs it. The same holds in real use when the API is down at the moment the step is opened; a retry for it belongs to the task that builds the page.
 - **mailsift hides Gmail's "too fast".** Every 403 becomes "the pass is not valid", and a failed download becomes `PARSE_FAILED`. With the speed guard both are rare. Changing mailsift is an open point in `docs/decisions.md`.
@@ -1752,6 +1759,8 @@ It gives back the masked text, the email addresses it found (in small letters) a
 
 In the wrapper, in `buildDataBlocks` (`packages/core/src/ai/data-block.ts`): a text that says `mask: true` is masked before it goes between the markers. The wrapper hands the texts as sent to the caller's check, because a proof line (task 33) must be compared against the masked text, not the original.
 
+Since task 29 it has a second caller, `readJobEmailCv` (section 19): after the AI has named the CV file, it runs `maskText` on that file's text once more and takes the first email address and the first phone it gives back, for the candidate's contact boxes.
+
 ### The command
 
 ```
@@ -1765,7 +1774,7 @@ The first form lists the job's saved files that have text, each with a number in
 
 - **A number of 7 or 8 digits is never hidden,** also behind "Tel:". A range of years has 8 digits, so 8 can never be hidden by shape.
 - **A year with only a space between it and a phone number is hidden with it:** `2019 0300 0000201` becomes `[NUMBER]`. With a comma, a bar or a line break between them the year stays. Not seen in a real CV so far.
-- **A phone is told by its start, not by the word in front.** `Cell # 415-555-0142` is hidden and not given back, so that card's phone box would be empty. An ID number that starts with 0 (`SSN: 000-00-0001`) is given back as a phone; task 29, which fills the card, has to look at it.
+- **A phone is told by its start, not by the word in front.** `Cell # 415-555-0142` is hidden and not given back, so that card's phone box would be empty. An ID number that starts with 0 (`SSN: 000-00-0001`) is given back as a phone, and would be taken as the candidate's phone when it stands before the real one; accepted in task 29. In the first real round one of the five real CVs got no phone because its number starts with neither `+` nor `0`.
 - **An address or a number that a PDF broke over two lines is not found whole.** A run never crosses a line break.
 - **A long number inside a link is hidden** (`behance.net/gallery/[NUMBER]/...`). The site's name stays readable.
 - **A very large amount written with dots or spaces is hidden** (`1.250.000.000`). With commas it stays.
@@ -1773,3 +1782,106 @@ The first form lists the job's saved files that have text, each with a number in
 - **A run is checked for dates only up to 80 characters.** A longer run of digits is hidden. It keeps a text made to slow the pattern down from doing so.
 - **The written test CVs hold no ID number and no passport number.** Those two rules are covered by the code tests only, with made-up lines.
 - **Seen on the 20 saved texts of the test job** (shapes and counts only): 20 addresses and 19 phone numbers hidden, five ranges of dates left as they are, and one `@` in a technical term left alone, in under 4 milliseconds for all of them.
+
+## 19. CV reading: the AI step and candidates
+
+The second step of reading an email (task 29). An AI model reads the saved text of the email's files and answers two things: is one of them a CV, and if so, who is the person? Code checks the answer and saves a candidate with a fact sheet. It is the first of two AI calls for a CV. This one knows nothing of the job. The second, the ticks against the job's requirements, is task 32.
+
+### The idea
+
+- **The fact sheet is about the person, not the job.** It is the same form for every job and every company: name, city, country, total years of experience, present role, education, skills, a summary, links, email address and phone. A job's requirements play no part in it. Who fits the job is decided later, by the ticks and the scorer.
+- **Every real CV becomes a candidate,** a weak one and a strong one alike. The check by code is on the model's answer, never on the person.
+- **A candidate belongs to one job.** A person who applies to two jobs is two rows, each with the CV they sent for that job. There is no row for "a person across jobs".
+- **The model never sees an email address or a phone.** The wrapper masks every text of the call. So those two boxes are filled by code, from the CV's own text.
+- **A box the CV says nothing about stays empty.** The model does not guess.
+
+### The fact sheet and its table
+
+`candidates`, one row per candidate of one job, one column per box (`supabase/migrations/20261211120000_candidates.sql`):
+
+| Column | Filled by | Holds |
+|---|---|---|
+| `email_id`, `cv_file_position` | code | the email the CV came from, and which of its files is the CV |
+| `name` | AI | never empty |
+| `city`, `country` | AI | only what the top of the CV or its contact part gives |
+| `total_years` | AI | a whole number from 0 to 60 |
+| `present_role` | AI | the title and the employer: "Accountant at Northside Traders" |
+| `education` | AI | the highest degree |
+| `skills` | AI | a list of at most 15, each in its official name |
+| `summary` | AI | two or three sentences, in English |
+| `links` | AI | the addresses written out in the CV, at most 10 |
+| `email_address`, `phone` | code | the first of each that masking finds in the CV file's text |
+
+The CV's text is not copied into the row. It stays in `job_email_files`, the one copy. The database allows one `email_address` once per job, and a row without an address is not held to that. The server may read, add and change a row, and not delete one. The column is `present_role` because `current_role` is a word Postgres keeps for itself.
+
+### The pieces
+
+| What | Where | Its job |
+|---|---|---|
+| The table, three statuses, `save_candidate` | `supabase/migrations/20261211120000_candidates.sql` | Everything the database needs |
+| `CandidateRepository` | `packages/core/src/candidates.repository.ts` | `save`, through the function; the length limits of the boxes |
+| The instructions, `cvAnswerSchema`, `checkCvAnswer`, `readJobEmailCv` | `packages/core/src/cv-reading/read-cv.ts` | The whole AI step of one email |
+| `listEmailTexts`, `markNotACv`, `markReadingFailed`, `countUnfinishedInRound` | `packages/core/src/job-emails.repository.ts` | Single statements: the texts of an email, "not a CV", a failure, a round's emails still in work |
+| `runCvReadingWorkItem` | `services/worker/src/handlers/cv-reading.handler.ts` | Calls the fetch, then this step; decides about another try |
+
+### The path of one email
+
+It starts where section 17 ends: the email is `fetched` for its round.
+
+1. `readJobEmailCv` reads the email's row. If it is not fetched for this round any more, or HR left it out, it stops: no AI money is spent.
+2. It reads the first 3 files of the email that have text (`CV_FILES_SENT_MAX`), in the email's own order, and cuts each at 20,000 characters (`CV_FILE_CHARS_MAX`). A file without text takes none of the three places.
+3. It calls the wrapper with the purpose `cv_read`. Each file is its own block, named `first_file`, `second_file` or `third_file`, each with `mask: true`. File names are not sent. Today's date stands at the end of the instructions.
+4. The library checks the answer's form. Then `checkCvAnswer` runs, on the texts as the model got them.
+5. Not a CV: one statement, `markNotACv`, sets the email to `not_a_cv`. No row is made.
+6. A CV: `maskText` runs on the CV file's text, and the first address and the first phone it gives back are taken. `save_candidate` then saves, as one step.
+
+### The check by code
+
+`checkCvAnswer`. What the model copies from the CV is looked for in the CV's text; what it works out or words itself cannot be.
+
+| The answer | Code does |
+|---|---|
+| Says "CV" and gives no name, or a name that does not stand in the CV's text | Refuses it. The call is tried again |
+| Names a file that was not sent, with several files sent | Refuses it. With one file sent, that file is taken whatever the answer says |
+| A city or country that does not stand in the text | Empties that box |
+| A link that does not stand in the text | Drops that link. `https://` in front of it is allowed |
+| Total years outside 0 to 60 | Empties the box. A number with a fraction is rounded down |
+| A text over its length | Cuts it |
+| Skills | Tidies each; drops an empty one, one over 50 characters and one that is there twice (capitals not counted); keeps 15 |
+
+"Stands in the text" compares letters and digits only, in small letters: capitals, spaces, line breaks and signs do not count. A name is compared word by word, so "Lopez, Maria" in the CV and "Maria Lopez" in the answer are the same name. The years, the skills, the role, the education and the summary are not looked for; the eval of task 31 measures them.
+
+### The same applicant twice
+
+Two emails of one job are the same applicant when their CVs hold the same email address. The newest CV wins, by the time the mailbox received the email. The rule lives in one place, `save_candidate`, and runs after the AI call:
+
+| The address | The function does | It answers |
+|---|---|---|
+| Is no candidate of the job yet, or the CV has none | Adds the row; the email is `candidate` | `saved` |
+| Is a candidate from an older email | Fills the row anew and points it at this email; this email is `candidate`, the older one `duplicate` | `replaced` |
+| Is a candidate from an email that is newer or as old | Leaves the row; this email is `duplicate` | `duplicate` |
+| (the email is not fetched for this round any more) | Nothing | `not_mine` |
+
+Every email with text gets its AI call, a duplicate too: which file is the CV is known only after the call. The sender's address plays no part. A phone is not compared, and nothing is compared across jobs. "Leave out" on the email that won does nothing special: the candidate is hidden with its email, and the older email stays a duplicate.
+
+### One function, and why
+
+`save_candidate` locks the job's row, as the "Leave out" functions do, looks whether the email is still the item's, looks for the address, adds or fills the row, and sets the status of this email and, on a replace, of the older one. As separate statements a program that dies between the row and the status would leave a candidate whose email is read a second time and then marked as a duplicate of itself. The lock also makes two items that read the two emails of one applicant at the same moment come one after the other.
+
+Marking "not a CV" and marking a failure are one `update` each, with "still this round's, still fetched, not left out" inside the statement. One statement cannot be split by a "Leave out", so it needs no function.
+
+### When the AI step fails
+
+The step throws an `AiCallError`, and the item's next try skips the fetch. The fetch and the AI step share the item's three tries. After the last one the email is `failed` with `ai_failed` (the model was away, slow, or refused the call) or `ai_answer_refused` (an answer came and did not pass the form or the check). Its saved text stays. HR's "Try again" queues the email anew, and it is then fetched again from the start.
+
+### Traps
+
+- **The round is open while an AI call is on its way.** A round is done when none of its emails is `queued` or `fetched` (`countUnfinishedInRound`). With "queued" alone, the item that finishes first would close the round over the others' heads, and a later try of theirs would be skipped.
+- **An email left at `fetched` is picked again.** When its item was lost after the fetch, nothing marks it. The next round takes it with the waiting ones and fetches it anew.
+- **A wrong OpenAI key or used-up credit fails every email after three tries.** Nothing stops the round for it. The retry on "slow down" is task 30.
+- **A link once with and once without `https://` is kept twice.**
+- **The instructions' examples are made up on purpose.** None is a person or a line of the test set, because the eval measures this call on those CVs.
+- **The answer cards are "as of" November 2026, and the call counts to today.** `readJobEmailCv` takes `today` for that: the eval of task 31 hands it each card's date.
+- **Reading the same CVs again needs a statement by hand in the database,** because a result is final: delete the job's rows in `candidates` and set its `candidate`, `duplicate` and `not_a_cv` emails back to `waiting` with no round.
+- **`npm test` covers none of this.** The SQL file was checked with 80 checks on an in-memory Postgres (PGlite, not the version Supabase runs), the check and the reading function with 60, and the work item with 20, against stand-ins, all in a scratch folder.
+- **Seen on 2026-12-11, two rounds of the test job's 23 emails:** 19 candidates, 2 duplicates (one file sent three times; the newest is the candidate), 1 not a CV (the invoice) and 1 could not be read. 44 calls, all good on the first try, about $0.0003 and 2.7 to 3.6 seconds each. The 14 made-up CVs match their answer cards in name, city, country and years. On the 5 real CVs the years differed by one from the card in two cases and moved between the rounds: the model's counting is not fully steady.

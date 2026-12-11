@@ -1,6 +1,6 @@
 # Table map
 
-The tables Siftmerit needs and how they link. Agreed on 2026-11-17 (task 1). Updated on 2026-11-18 (task 6): the first three tables exist. Updated on 2026-11-24 (tasks 10 and 11): `work_runs` and `jobs` exist. Updated on 2026-11-25 (task 13): `ai_calls` exists. Updated on 2026-11-26 (task 14): `job_requirements` exists, a run can belong to a job, and the first database function exists. Updated on 2026-11-26 (task 16): a job keeps when its requirements were confirmed, a requirement's text is allowed once per job, and five more database functions exist. Updated on 2026-11-30 (task 21): `mailbox_connections` exists. Updated on 2026-12-08 (task 22): `job_emails` exists, a job remembers the mailbox its email list came from, and a run that ended well can carry a note. Updated on 2026-12-09 (task 23): a listed email keeps its cleaned subject and the names of its PDF and Word files, and three read-only database functions exist. Updated on 2026-12-09 (task 24): a listed email can be marked as left out, `job_left_out_subjects` exists, the server may change that mark and nothing else of a listed email, and three more database functions exist; the same day a second SQL file changed when a left-out subject is forgotten. Updated on 2026-12-10 (task 26): a listed email has a reading status, `job_email_files` exists and holds the text of an email's PDF and Word files, one database function was added and the two "Leave out" functions were changed. Updated the same day (task 27): a listed email can end as `could_not_read`, with its reason in `reading_error`; no table and no column was added.
+The tables Siftmerit needs and how they link. Agreed on 2026-11-17 (task 1). Updated on 2026-11-18 (task 6): the first three tables exist. Updated on 2026-11-24 (tasks 10 and 11): `work_runs` and `jobs` exist. Updated on 2026-11-25 (task 13): `ai_calls` exists. Updated on 2026-11-26 (task 14): `job_requirements` exists, a run can belong to a job, and the first database function exists. Updated on 2026-11-26 (task 16): a job keeps when its requirements were confirmed, a requirement's text is allowed once per job, and five more database functions exist. Updated on 2026-11-30 (task 21): `mailbox_connections` exists. Updated on 2026-12-08 (task 22): `job_emails` exists, a job remembers the mailbox its email list came from, and a run that ended well can carry a note. Updated on 2026-12-09 (task 23): a listed email keeps its cleaned subject and the names of its PDF and Word files, and three read-only database functions exist. Updated on 2026-12-09 (task 24): a listed email can be marked as left out, `job_left_out_subjects` exists, the server may change that mark and nothing else of a listed email, and three more database functions exist; the same day a second SQL file changed when a left-out subject is forgotten. Updated on 2026-12-10 (task 26): a listed email has a reading status, `job_email_files` exists and holds the text of an email's PDF and Word files, one database function was added and the two "Leave out" functions were changed. Updated the same day (task 27): a listed email can end as `could_not_read`, with its reason in `reading_error`; no table and no column was added. Updated on 2026-12-11 (task 29): `candidates` exists, as one row per candidate of one job; the `applications` table of the first map is not built, and ticks will point at a candidate; a listed email can end as `candidate`, `not_a_cv` or `duplicate`; one database function was added.
 
 This is a map, not the SQL. Each table's SQL is written in the task that first needs it. The columns below are a first sketch; the exact columns are settled in that task. This doc is updated whenever a table is added or its links change.
 
@@ -14,11 +14,11 @@ Read each branch as "one has many". One company has many jobs. One job has many 
 tenants                      the company (Acme)
  ├── tenant_members          Sara belongs to Acme
  ├── mailbox_connections     Acme's Gmail (only one per company)
- ├── candidates              Ali, a person known to Acme
  └── jobs                    the Accountant job
       ├── job_requirements   "3 years experience" (must-have)
       ├── job_emails         every email we looked at for this job
       │    └── job_email_files   the text of Ali's CV.pdf
+      ├── candidates         Ali, as a candidate of this job, with his fact sheet
       ├── job_left_out_subjects  "Invoice reminder": later mail with it is left out
       ├── work_runs          "reading round 1: running"
       ├── chat_messages      Sara's chat with the agent about this job
@@ -27,26 +27,25 @@ tenants                      the company (Acme)
 
 Every table that holds company data has `tenant_id`, the company it belongs to. The one table without it is the housekeeping table `applied_migrations` (section 8).
 
-## 2. The two joining tables
+## 2. The joining tables
 
-Two tables do not sit under one owner. Each one joins other rows together.
+A candidate does not only sit under its job. Its row also points at the email its CV came from. And one table, not built yet, joins two others.
 
 ```
-candidates ───┐
-(Ali)         │
-              ├──>  applications  ───────┐
-jobs ─────────┤     "Ali applied to      │
-(Accountant)  │      Accountant"         ├──>  ticks
-              │                          │     "Ali, Accountant,
-job_emails ───┘                          │      3 years experience: met"
-(Ali's email)                            │
-                                         │
-job_requirements ────────────────────────┘
+jobs ─────────┐
+(Accountant)  │
+              ├──>  candidates  ─────────┐
+job_emails ───┘     "Ali, a candidate    │
+(Ali's email)        of Accountant"      ├──>  ticks
+                                         │     "Ali, Accountant,
+job_requirements ────────────────────────┘      3 years experience: met"
 ("3 years experience")
 ```
 
-- An **application** joins one candidate, one job, and the email it came from.
-- A **tick** joins one application and one requirement.
+- A **candidate** is one person in one job, with the email and the file the CV came from.
+- A **tick** joins one candidate and one requirement.
+
+Changed on 2026-12-11 (task 29). The first map had a `candidates` table for a person across jobs and an `applications` table for that person in one job. The user's rule made them one: a person who applies to two jobs is read for each job on its own, with the CV sent for that job, and neither touches the other.
 
 ## 3. What each table keeps
 
@@ -60,9 +59,8 @@ job_requirements ─────────────────────
 | `job_emails` | Which job, Gmail's ID of the email, the subject (up to 1,000 characters), the sender as Gmail gives it (up to 500), when Gmail received the email, when our search listed it, the cleaned subject (`clean_subject`, worked out by our code: emails of a job with the same cleaned subject are shown as one line) and the names of its PDF and Word files (`file_names`, at most 5). No email body, no preview and no attachment. A mail search adds a row for every email it finds, before HR chooses anything; rows are never changed or deleted by a search. Since task 24: the mark "left out", as a time (`left_out_at`, empty while the email is in) and the user who clicked (`left_out_by`, empty when a search saved the email already left out because of its subject). The mark is the one thing later steps read: an email with it is never fetched, read or sent to the AI. Since task 26: how far the reading of the email got (`reading_status`: `waiting`, `queued`, `fetched`, `failed`, `not_in_mailbox` or, since task 27, `could_not_read`; every email starts as `waiting`), the round that picked it last (`reading_run_id`, a row of `work_runs`, empty while it waits), the reason of a status that has one, as a short fixed word (`reading_error`: why a `failed` email failed, and since task 27 why a `could_not_read` email could not be read, `no_text`, `broken`, `too_big` or `no_file`; set exactly for these two statuses) and when the status last changed (`reading_changed_at`). `fetched` means the text of its files is saved and at least one file has text; `could_not_read` means none has. "Midway" means queued, fetched or failed; "finished" is `not_in_mailbox` and `could_not_read`. Added by later tasks when first used: the statuses after `fetched` (28 to 33) | "Application for Accountant", `Ali Khan <ali@example.com>`, received 2 Nov 09:14 | 22 (exists) |
 | `job_email_files` | The text of an email's PDF and Word files, one row per file: which email and job, the file's place among the email's kept files (from 1, at most 10), its name (up to 255 characters), its kind (`pdf` or `docx`), its size, its text (at most 100,000 characters, where mailsift cuts), whether the text was cut, and when there is no text the reason as a fixed word: `no_text` (a scanned page), `broken` (could not be read as its kind) or `too_big` (over mailsift's 10 MB). Exactly one of text and reason is set. Only text is kept, never a file, and never the email's own message. Which file is the CV is not decided here. It is the first table that holds what a CV says: nothing of it goes into a log or a work item. Written only by the function `save_job_email_reading` and by a "Leave out", which deletes the rows of a midway email | Ali's email, file 1, `Ali_CV.pdf`, pdf, 5,210 characters of text | 26 (exists) |
 | `job_left_out_subjects` | Which job, a cleaned subject, when it was left out and by which user. One row per job and subject, for a line of emails HR left out as a whole. It is read at one moment only: when a search saves a new email with that cleaned subject, the email is saved already left out. The row goes as soon as HR puts one of the line's emails back: a subject is remembered only while every email with it is left out. Our code never reaches it directly, only the three database functions of task 24 do | Accountant job, "invoice reminder" | 24 (exists) |
-| `candidates` | The fact sheet (name, contact, city, total years, education, skills, current role, short summary, links), the CV text, the keep-until date | Ali, Lahore, 4 years | 26 to 29 |
-| `applications` | Which candidate, which job, where it came from (an email or a past job), date applied, reading status, HR's notes | Ali for Accountant, 2 Nov | 26 to 29 |
-| `ticks` | Which application, which requirement, the result (met, mentioned only, not met, unclear), the proof line, whether the proof was checked | met, "Worked 4 years as accountant at XYZ" | 32 |
+| `candidates` | One row per candidate of one job: which job, the email the CV came from and which of its files is the CV (`email_id`, `cv_file_position`), and the fact sheet, one column per box: `name`, `city`, `country`, `total_years` (a whole number), `present_role`, `education`, `skills` and `links` (lists of texts), `summary`, `email_address` and `phone`. A box the CV says nothing about is empty. The AI fills the boxes; the email address and the phone are found by code. The CV text is not copied: it stays in `job_email_files`. When a newer CV of the same applicant comes, the row is filled anew and points at the newer email. Added by later tasks when first used: HR's notes, where a candidate came from when it is a past job, the keep-until date | Ali, Lahore, 4 years, for Accountant | 29 (exists) |
+| `ticks` | Which candidate, which requirement, the result (met, mentioned only, not met, unclear), the proof line, whether the proof was checked | met, "Worked 4 years as accountant at XYZ" | 32 |
 | `work_runs` | The kind of work, status (`waiting`, `running`, `done`, `failed`), which try it is on, a short fixed word for why it failed, and the created, started, finished and updated times. Since task 14: which job it belongs to (empty for work that belongs to no job; no kind of work is such today). Since task 22: a note, a short fixed word about how a run that ended well ended; the only one is `list_capped`, a mail search that stopped at its limit of emails | searching mail, running, try 1 | 10 (exists) |
 | `chat_messages` | Which job, who wrote it (HR or the agent), the text, the time | "Why is Ali third?" | 19 |
 | `ai_calls` | One row per AI call, written once: which job (can be empty), the purpose, the AI company, the model and its thinking level, tokens in and how many of them came from the cache, tokens out and how many of them were thinking, the cost in dollars (worked out at the moment of the call), the result (`ok`, `wrong_answer`, `failed`) with a short fixed word for why, how long it took, the ID of the request or work item, the time. No instructions, no CV text and no answer | read one CV, `gpt-6-luna`, 4,120 in, 1,380 out, $0.001021, ok | 13 (exists) |
@@ -70,10 +68,10 @@ job_requirements ─────────────────────
 Rules the database keeps:
 - The same email ID cannot be added twice to the same job. An insert skips such a row and does not fail, so a second search adds only what is new.
 - An email's job must be a job of the same company. An email's ID together with its company is allowed once, so that applications can later point at "company and email" together.
-- A waiting email belongs to no round, and every other email to one; a failed email and one that could not be read carry a reason, and no other email does. An email's round must be a run of the same company, so a run's ID together with its company is allowed once.
+- A waiting email belongs to no round, and every other email to one; a failed email and one that could not be read carry a reason, and no other email does. Since task 29 a reading status is one of nine words: `waiting`, `queued`, `fetched`, `failed`, `not_in_mailbox`, `could_not_read`, `candidate`, `not_a_cv`, `duplicate`. An email's round must be a run of the same company, so a run's ID together with its company is allowed once.
 - A file row's email, and its job, must be of the same company. An email has one row per place, and a file has either a text or a reason for none, never both and never neither.
-- A candidate has at most one application per job.
-- An application has at most one tick per requirement.
+- A candidate's email, and its job, must be of the same company. An email gives one candidate, and a job has an email address at most once among its candidates; a candidate without an address is not held to that.
+- A candidate has at most one tick per requirement (with the ticks table, task 32).
 - A company has at most one job per one-time key. The form makes the key once, so a double click or a repeated request cannot save the same job twice.
 - A job's ID together with its company is allowed once. This lets a later table point at "company and job" together, so the database refuses a row that names one company and another company's job.
 - An AI call's job must be a job of the same company, and a call that ended `ok` has no error word while every other call has one.
@@ -91,7 +89,7 @@ Rules the database keeps:
 
 **A list of emails, not only a bookmark.** A bookmark says "everything before this point is done". That breaks here: Sara picks groups, so there are gaps; CVs are read side by side, so they finish out of order; and some fail. With one row per email, the worker asks for "waiting emails for this job, oldest first", so people who applied early always go first. A "last checked" time on the job is used only to ask Gmail for new mail.
 
-**A candidate is stored once. An application is that person in one job.** Ali's name, city and CV are the same in every job. His date applied, ticks and Sara's notes are different in each job. When Sara brings saved candidates from a past job into a new one, each gets a new application row and new ticks. The person and the CV are not copied.
+**A candidate is one person in one job.** Ali who applies to the Accountant job and, six months later, to the Senior Accountant job with a new CV is two rows, each with its own CV and fact sheet, and neither changes the other. Within one job Ali is one row: two emails whose CVs hold the same email address are the same applicant, and the newest CV wins. When Sara brings saved candidates from a past job into a new one (task 49), each can be copied as a row of the new job. A search for a person over the whole company is a plain search over the rows by name or address. The first map stored a person once and joined them to jobs through `applications`; that was given up on 2026-12-11 (task 29), and the reason is in [decisions.md](decisions.md).
 
 ```
 candidates:    1 | Ali | Lahore | CV text
@@ -111,9 +109,9 @@ applications: 10 | Ali | Accountant        | 2 Nov  | from an email
 | Action | What goes | What stays |
 |---|---|---|
 | A requirement is removed | The requirement and its ticks, for every candidate | Everything else |
-| A job is closed | Applications and ticks of weak candidates. A candidate with no application left goes too | Strong candidates, the email list |
-| A candidate asks to be deleted | The candidate, their applications and ticks | The email ID, so it is not read again |
-| A job is deleted | Its requirements and its runs (set in task 14) and its listed emails (set in task 22) with its left-out subjects (set in task 24) and the text of their files (set in task 26). The rest is decided by the task that builds deleting | Its rows in `ai_calls`, with the job left empty: the money was spent, and the company's total must stay true |
+| A job is closed | Weak candidates and their ticks | Strong candidates, the email list |
+| A candidate asks to be deleted | The candidate's rows in every job, and their ticks | The email ID, so it is not read again |
+| A job is deleted | Its requirements and its runs (set in task 14) and its listed emails (set in task 22) with its left-out subjects (set in task 24), the text of their files (set in task 26) and its candidates (set in task 29). The rest is decided by the task that builds deleting | Its rows in `ai_calls`, with the job left empty: the money was spent, and the company's total must stay true |
 
 ## 6. Known trade-off
 
@@ -123,8 +121,7 @@ The email list is kept per job. An email that matches two open jobs is read once
 
 | Task | Point |
 |---|---|
-| 29 | When the candidate row is made. The first half was settled in task 26: until the AI has said "this is a CV" the text sits in `job_email_files`, tied to the email |
-| 29 | The exact fact sheet boxes |
+| 32 | The ticks table, and what happens to a candidate's ticks when a newer CV replaces the older one |
 | 35, 36 | Whether the score is saved or worked out when shown |
 | 45 | How the "last checked" time is used so new mail is picked up once and only once |
 | 46 | How HR is told about a new strong candidate |
@@ -133,7 +130,7 @@ The email list is kept per job. An email that matches two open jobs is read once
 
 ## 8. Housekeeping: `applied_migrations`
 
-A 13th table that is not part of the product's data. It lists every SQL file that was applied: its name and the time. Built in task 6.
+A table that is not part of the product's data. It lists every SQL file that was applied: its name and the time. Built in task 6.
 
 - Every SQL file starts by adding its own name. A name is allowed only once, so a file run a second time stops at that line and changes nothing.
 - It has no `tenant_id`, because it holds file names only.
@@ -147,14 +144,15 @@ The same three lines go into the SQL file of every table:
 2. The browser-side roles (`anon` and `authenticated`) get no rights and no policies.
 3. The server role (`service_role`, used by the secret key) gets its rights written out.
 
-Two tables give the server less. On `ai_calls` it may read and add rows, and may not change or delete one, because a row of the cost log is written once. On `job_emails` it may read and add rows, and since task 24 change two columns only, the mark's time and user (`left_out_at`, `left_out_by`). It cannot change a subject, a sender or an ID, and it cannot delete a row, so "nothing changes or deletes a listed email, HR's mark apart" is a rule of the database and not only of the code. On `job_left_out_subjects` it may read, add and delete, and not change a row. Since task 26 the server may also change the four reading columns of a listed email (`reading_status`, `reading_run_id`, `reading_error`, `reading_changed_at`). On `job_email_files` it may read, add and delete rows, and not change one: a file's text is saved once, and saved anew as a whole when its email is fetched again.
+Two tables give the server less. On `ai_calls` it may read and add rows, and may not change or delete one, because a row of the cost log is written once. On `job_emails` it may read and add rows, and since task 24 change two columns only, the mark's time and user (`left_out_at`, `left_out_by`). It cannot change a subject, a sender or an ID, and it cannot delete a row, so "nothing changes or deletes a listed email, HR's mark apart" is a rule of the database and not only of the code. On `job_left_out_subjects` it may read, add and delete, and not change a row. Since task 26 the server may also change the four reading columns of a listed email (`reading_status`, `reading_run_id`, `reading_error`, `reading_changed_at`). On `job_email_files` it may read, add and delete rows, and not change one: a file's text is saved once, and saved anew as a whole when its email is fetched again. On `candidates` it may read, add and change rows, and not delete one: a candidate goes only with its email, its job or its company.
 
-A database function gets the same treatment. There are thirteen.
+A database function gets the same treatment. There are fourteen.
 
 - **Six for a job's requirements:** `replace_job_requirements` swaps the whole list in one step; `add_job_requirement`, `change_job_requirement` and `remove_job_requirement` are HR's edits; `confirm_job_requirements` opens the job and `reopen_job_requirements` takes it back to a draft. Each locks the job's row and checks where the job stands before it writes.
 - **Three that only read, for the list of a job's emails (task 23):** `list_job_email_groups`, `list_job_emails_in_group` and `job_emails_new_since`.
 - **Three that write a job's emails (task 24):** `add_job_emails` saves a page of emails from a search, and saves an email already left out when its cleaned subject is a left-out one; `set_job_email_left_out` leaves one email out or puts it back; `set_job_email_group_left_out` does the same for the emails of one line, and remembers or forgets the subject. Each locks the job's row first, so a click and a search that is saving can never cross. Since task 26 the two "Leave out" functions also undo the work on a midway email: its rows in `job_email_files` are deleted and it waits again. A finished email is only hidden by its mark.
 - **One for reading a job's emails (task 26):** `save_job_email_reading` is what a work item calls when it is finished with its email. It looks whether the email is still queued for the item's round, saves the email's files and sets its status, as one step; it answers `saved`, or `not_mine` when HR left the email out or the round was stopped in the meantime. Since task 27 (SQL file `20261210150000`) it also takes the status `could_not_read`, with its reason and the files' rows, none of which has text. It locks the job's row first, like the "Leave out" functions, so the two can never cross. Picking a round, stopping one and closing one are plain statements in our code: the rule "one unfinished run of a kind per job" already keeps two clicks from picking the same emails.
+- **One for a candidate (task 29):** `save_candidate` is what a work item calls when the AI has read an email's CV and the answer passed the check. It looks whether the email is still fetched for the item's round, looks whether the CV's email address is a candidate of the job already, adds the row or fills it anew, and sets the status of this email and, on a replace, of the older one, as one step. It answers `saved`, `replaced`, `duplicate` or `not_mine`. It locks the job's row first. Marking an email "not a CV" and marking a failure are single statements in our code.
 
 A function is written only where several steps must happen as one; what only reads, or needs one statement, is code (a rule since task 24). Postgres lets everyone run a new function unless told otherwise, so the SQL file of a function takes that right from `public`, `anon` and `authenticated` and gives it to `service_role` only. Each function takes the company's ID and uses it in every statement, and our code calls it only through `forTenant`.
 

@@ -78,18 +78,28 @@ The last two sentences of item 3 were added on 2026-12-10 (task 26). Item 6 was 
 - An email that could not be fetched on three tries is not counted as read and is not picked again by itself: the page says "1 had a problem", and HR tries it again. An email that is no longer in the mailbox is a result, not a problem. When the mailbox itself cannot be read, the round stops with that reason and its emails wait.
 - Then one free check, by code: does at least one PDF or Word file of the email have text? A text counts from 200 characters on. If yes, the email goes on to the next step. If no, it goes on a **"could not read"** list for HR, with the reason: a scanned page or no text, a file that could not be opened, a file over 10 MB, or no PDF or Word file at all. HR opens such an email in Gmail. The result is final: the product does not read that email a second time, and an applicant who sends the CV again writes a new email, which is read like any new mail.
 - Nothing is dropped by code. A newsletter or an automatic reply that is listed (it carries a PDF or Word file) goes on like any email, and the AI's "is this a CV?" sorts it out in step 6. HR's own tool for such mail is "Leave out" in step 4.
-- The same file or the same person twice is not looked for in this step. Where that is handled is not decided yet (section 7).
+- The same file or the same person twice is not looked for in this step. It is settled in step 6, after the CV is read.
 - Possible real applicants whose file cannot be read are therefore never silently dropped. Since 2026-12-08 this holds for the emails the search lists: an applicant who sends an old `.doc` file, only a link to a CV, or no file is not listed at all and never reaches this step. That was the user's decision in task 22: sending a file the product can read is the applicant's part. Before, "CV sent as a link" was named for this list.
 - Every email ID looked at is remembered, with the reason if skipped, so nothing is read twice.
 
 The first two points were added on 2026-12-10 (task 26). Before, the flow did not say what is kept of an email or what happens to one that cannot be fetched. The three points on the check were written the same day (task 27). Before, this step said: "Dropped: no attachment, wrong file type, exact duplicate file from the same sender, auto-replies, newsletters, empty or broken files." The first two can no longer arrive since task 22; the others were decided anew, and the reasons are in [decisions.md](decisions.md).
 
-### Step 6: One small-model call per CV
-One CV per call, several running side by side. Each call returns:
+### Step 6: Two small-model calls per CV
+One email per call, several running side by side.
 
-- **Is this a CV?** If not, the call stops there and the email is marked "not a CV".
-- **A slim fact sheet.** The same fixed form for every candidate and every company, filled from the CV only. The job description plays no part in it. Boxes are named after kinds of information, not professions: name, contact, city, total years of experience, education, skills, current role, a short summary, links.
+**The first call: is it a CV, and who is the person?** It knows nothing of the job.
+
+- It gets the text of the email's files: at most the first three that have text, each cut at 20,000 characters, with email addresses and phone numbers hidden. It says which file is the CV. The email's own message is not read.
+- **Is this a CV?** If not, the email is marked "not a CV", no candidate is made, and the second call never runs for it.
+- **A slim fact sheet.** The same fixed form for every candidate and every company, filled from the CV only. The job description plays no part in it. Boxes are named after kinds of information, not professions: name, city, country, total years of experience, current role, education, skills, a short summary, links, email address and phone. A box the CV says nothing about stays empty: the AI does not guess. The email address and the phone are filled by code, because the AI never sees them. Total years are the number the CV states itself, and counted from the dates of the jobs only when it states none.
+- Code checks the answer before it is saved. A name that does not stand in the CV refuses the answer, and the call is tried again; a city, a country or a link that does not stand in the CV is emptied. Every real CV becomes a candidate, a weak one and a strong one alike.
+- **The same applicant twice.** Two emails of one job whose CVs hold the same email address are the same applicant. The newest CV wins: the candidate keeps its fact sheet and, later, its scoring, and the older email is marked "duplicate". A person who applies to two jobs is a candidate of each, with the CV sent for that job, and neither touches the other.
+
+**The second call: the ticks.** It gets the CV's saved text and the job's requirements.
+
 - **Ticks.** One per requirement: **met**, **mentioned only**, **not met** or **unclear**, each with the proof line from the CV.
+
+Two calls since 2026-12-11 (task 29); before, one call returned the CV check, the fact sheet and the ticks. When HR adds a requirement or changes the job description, only the ticks are made again, and a candidate's fact sheet stays as it is. The first call is built; the second is task 32. The reasons are in [decisions.md](decisions.md).
 
 The cleaned CV text is saved too. CV text is always treated as data, never as instructions.
 
@@ -166,7 +176,7 @@ The rule behind this table: **the AI gives every tick, the code only adds up and
 
 ## 6. What is stored
 
-**While the job is open:** a record for every CV that passed the free checks, holding the fact sheet, ticks, score, cleaned CV text, link to the email and date applied. Plus the light list of all email IDs looked at. Since 2026-12-10 (task 26) also, for every email that was fetched, the text of its PDF and Word files. No file is ever stored, and no email's own message.
+**While the job is open:** a record for every CV that was read, a candidate of that job, holding the fact sheet, ticks, score and a link to the email, whose time is the date applied. The CV's text is kept once, with the email's files. Plus the light list of all email IDs looked at. Since 2026-12-10 (task 26) also, for every email that was fetched, the text of its PDF and Word files. No file is ever stored, and no email's own message.
 
 **When HR closes the job:**
 - Reading stops.
@@ -175,7 +185,7 @@ The rule behind this table: **the AI gives every tick, the code only adds up and
 - **Also kept:** the email ID list, in case the job is reopened.
 - Kept data has a keep-until date (starting guess 12 months) and can be deleted on a candidate's request.
 
-One fact sheet belongs to one candidate, not to one job. Ticks belong to one candidate for one job.
+A candidate belongs to one job, and so do its fact sheet and its ticks. A person who applies to two jobs is a candidate of each, with the CV sent for that job. Changed on 2026-12-11 (task 29); before, one fact sheet belonged to one person across jobs.
 
 ## 7. Not decided yet
 
@@ -183,7 +193,7 @@ One fact sheet belongs to one candidate, not to one job. Ticks belong to one can
 - Whether short, concise CVs should be favoured over long ones. Ideas raised: recent experience counts more, and conciseness as an optional tie-breaker.
 
 **Open for a later task**
-- The same file or the same person applying twice. Step 5 does not look for it since 2026-12-10. To be decided with tasks 28 and 29, where code has the email address and phone number of a CV; the open point "Duplicates" in [decisions.md](decisions.md) holds the recommendation.
+- Whether the AI may also use a cover letter, or the email's own message, for a requirement the CV is silent on. The first call gets a cover letter's text already and fills the fact sheet from the CV only. To be decided with the ticks (task 32).
 
 **To tune on real data**
 - The round of 50, the job budget, the point values, the score bar for keeping candidates, the keep-until period.
