@@ -13,7 +13,8 @@
 // one email of one round. Each kind of work gets its own queue, because a
 // queue hands out its items in the order they arrived and has its own
 // setting for how many run at the same time: a draft that HR is watching
-// must not wait behind hundreds of CVs.
+// must not wait behind hundreds of CVs. The CV reading queue alone hands
+// its items out by a number, so that rounds take turns; see `addRound`.
 //
 // A work item carries IDs only, never names or text: an item is saved in
 // Redis and its fields are written to the logs. The text stays in Postgres,
@@ -60,12 +61,18 @@ export class WorkQueue<Item> {
    * wait before the second try; it doubles each time (BullMQ's "exponential"
    * wait). `onTrouble` is called for every connection error: pass
    * `createQueueTroubleLogger`.
+   *
+   * `ceiling` is the most items of this queue that are in work at the same
+   * moment, over all worker programs together (BullMQ's "global
+   * concurrency"). The queue keeps the number in Redis, and it is set anew
+   * each time a program connects, so a changed number takes hold at the
+   * next start. Without it only each worker's own number limits the queue.
    */
   constructor(
     private readonly name: string,
     redisUrl: string,
     onTrouble: (error: Error) => void,
-    options: { tries: number; firstWaitMs: number },
+    options: { tries: number; firstWaitMs: number; ceiling?: number },
   ) {
     this.queue = new Queue(name, {
       connection: { url: redisUrl, enableOfflineQueue: false },
@@ -84,12 +91,15 @@ export class WorkQueue<Item> {
     // Without a listener, an error event would stop the whole program.
     this.queue.on("error", onTrouble);
 
-    this.queue.waitUntilReady().then(
-      () => {
-        this.ready = true;
-      },
-      (error: unknown) => onTrouble(error instanceof Error ? error : new Error(String(error))),
-    );
+    const report = (error: unknown) =>
+      onTrouble(error instanceof Error ? error : new Error(String(error)));
+
+    this.queue.waitUntilReady().then(() => {
+      this.ready = true;
+      if (options.ceiling !== undefined) {
+        this.queue.setGlobalConcurrency(options.ceiling).catch(report);
+      }
+    }, report);
   }
 
   /**
@@ -122,17 +132,26 @@ export class WorkQueue<Item> {
    * `add`, an ID the queue still knows adds nothing, so the same list added
    * twice queues every item once.
    *
+   * `turn` is an item's number in the queue (BullMQ's `priority`): the
+   * queue hands out the lowest number first, and equal numbers in the order
+   * they arrived. An item keeps its number when it is put aside or tried
+   * again.
+   *
    * When it fails, some of the items may have been taken. The caller must
    * be safe against that: its items do nothing when their work was called
    * off.
    */
-  async addMany(entries: { item: Item; id: string }[]): Promise<void> {
+  async addMany(entries: { item: Item; id: string; turn?: number }[]): Promise<void> {
     if (!this.ready) throw new QueueUnavailableError();
     if (entries.length === 0) return;
 
     try {
       await this.queue.addBulk(
-        entries.map((entry) => ({ name: this.name, data: entry.item, opts: { jobId: entry.id } })),
+        entries.map((entry) => ({
+          name: this.name,
+          data: entry.item,
+          opts: { jobId: entry.id, priority: entry.turn },
+        })),
       );
     } catch (error) {
       throw new QueueUnavailableError({ cause: error });
@@ -387,6 +406,21 @@ const CV_READING_FIRST_WAIT_MS = 5000;
 export const CV_READING_AT_A_TIME = 10;
 
 /**
+ * The most emails in work at the same moment over all worker programs
+ * together. Each worker program adds `CV_READING_AT_A_TIME` until this is
+ * reached: one gives 10, three give 30, and a fourth adds safety and no
+ * speed.
+ *
+ * It keeps the AI calls under the AI service's limit for our account, which
+ * counts every company together. Read on 2026-12-15: 2,000,000 tokens a
+ * minute; ten emails side by side use about 225,000, and about twice that
+ * once a CV gets its second AI call. A starting value: it is looked at
+ * again when that call is measured, when the account gets more room, and
+ * when the model changes.
+ */
+export const CV_READING_CEILING = 30;
+
+/**
  * The ID an email's item gets in the queue: its round and its email. The
  * queue holds an ID once, so an email is never queued twice for one round.
  *
@@ -398,19 +432,37 @@ export function cvReadingItemId(workRunId: string, emailId: string): string {
   return `${workRunId}-${emailId}`;
 }
 
-/** The adding side of the CV reading queue, used by the API. */
+/**
+ * The adding side of the CV reading queue. The API uses it to queue a
+ * round. The worker builds one too, only so that the queue's ceiling is set
+ * whichever program starts.
+ */
 export class CvReadingQueue extends WorkQueue<CvReadingWorkItem> {
   constructor(redisUrl: string, onTrouble: (error: Error) => void) {
     super(CV_READING_QUEUE_NAME, redisUrl, onTrouble, {
       tries: CV_READING_TRIES,
       firstWaitMs: CV_READING_FIRST_WAIT_MS,
+      ceiling: CV_READING_CEILING,
     });
   }
 
-  /** Queues the emails of one round, one item each, in one call to Redis. */
+  /**
+   * Queues the emails of one round, one item each, in one call to Redis.
+   *
+   * Each email gets its place in the round as its number in the queue: the
+   * first email 1, the second 2. The queue hands out the lowest number
+   * first, so it reads every round's first email, then every round's
+   * second, and so on: rounds take turns, and a round of 5 does not wait
+   * behind another company's round of 50. `items` must be in the order the
+   * emails are to be read, the oldest first.
+   */
   addRound(items: CvReadingWorkItem[]): Promise<void> {
     return this.addMany(
-      items.map((item) => ({ item, id: cvReadingItemId(item.workRunId, item.emailId) })),
+      items.map((item, index) => ({
+        item,
+        id: cvReadingItemId(item.workRunId, item.emailId),
+        turn: index + 1,
+      })),
     );
   }
 }

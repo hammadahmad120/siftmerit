@@ -192,6 +192,7 @@ export type {
 export {
   AI_WAITS_MAX,
   createCvReadingWorker,
+  CV_READING_CEILING,
   createMailSearchWorker,
   createQueueTroubleLogger,
   createRequirementsWorker,

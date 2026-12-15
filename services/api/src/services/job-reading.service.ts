@@ -438,9 +438,15 @@ export class JobReadingService {
       return notStarted("nothing_to_read");
     }
 
+    // In the order they were picked, the oldest first: the queue gives each
+    // email its place in the round as its number. The database answers the
+    // marked emails in no fixed order.
+    const wasMarked = new Set(marked);
+    const inOrder = picked.filter((emailId) => wasMarked.has(emailId));
+
     try {
       await this.queue.addRound(
-        marked.map((emailId) => ({ workRunId: run.id, tenantId, jobId, emailId, requestId })),
+        inOrder.map((emailId) => ({ workRunId: run.id, tenantId, jobId, emailId, requestId })),
       );
     } catch (error) {
       // Some items may have been taken before the queue failed. Each finds

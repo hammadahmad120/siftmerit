@@ -12,6 +12,7 @@ import {
   createRequirementsWorker,
   createSecretClient,
   CV_READING_QUEUE_NAME,
+  CvReadingQueue,
   cvReadingWorkItemSchema,
   isFinalFailure,
   isWorkerLost,
@@ -186,6 +187,11 @@ function start() {
   // fails at once, that try of the page fails, and the queue repeats it.
   const mailSearchQueue = new MailSearchQueue(env.REDIS_URL, createQueueTroubleLogger(logger));
 
+  // The CV reading queue has a ceiling: the most emails in work at the same
+  // moment over all worker programs. The queue object sets it in Redis when
+  // it connects, so the worker builds one although it adds no item to it.
+  const cvReadingQueue = new CvReadingQueue(env.REDIS_URL, createQueueTroubleLogger(logger));
+
   // The worker listens to its queues. This is what keeps the program running:
   // it waits for the next work item for as long as it lives. Each queue has
   // its own listener, so a slow queue never holds up another.
@@ -268,6 +274,7 @@ function start() {
       // Only when no item is running any more: a page that is finishing may
       // still queue its next page.
       .then(() => mailSearchQueue.close())
+      .then(() => cvReadingQueue.close())
       .then(() => speed.close())
       .then(() => aiPause.close())
       .then(() => {
