@@ -34,6 +34,11 @@ export const tryAgainRequestSchema = z.object({
   emailId: z.uuid().nullable().optional(),
 });
 
+/** What a caller sends with "Read it anyway": the one email of the "Not a CV" list it is for. */
+export const readAnywayRequestSchema = z.object({
+  emailId: z.uuid(),
+});
+
 /**
  * Where a job's newest round stands, as the page shows it.
  *
@@ -182,7 +187,8 @@ function toReadingEmailView(mailboxAddress: string | null, row: JobEmailResultRo
  *
  *   round_running    a round of this job is being read
  *   round_stopped    a round of this job stopped moving and is not over
- *   nothing_to_read  no email of the kind asked for: none waits, or none failed
+ *   nothing_to_read  no email of the kind asked for: none waits, none failed,
+ *                    or the email named is not on its list any more
  */
 export type NotStartedReason = "round_running" | "round_stopped" | "nothing_to_read";
 
@@ -325,6 +331,23 @@ export class JobReadingService {
   }
 
   /**
+   * "Read it anyway": starts a round of one email that the AI called "not a
+   * CV", with HR's word that it is one. The word is saved on the email with
+   * `userId`, the user who clicked, and the AI is told. It costs one AI
+   * call, which is why it starts only from HR's own click. A round like any
+   * other: it cannot run beside another round of the job.
+   */
+  readAnyway(
+    tenantId: string,
+    userId: string,
+    requestId: string,
+    jobId: string,
+    emailId: string,
+  ): Promise<StartReadingAnswer> {
+    return this.startRound(tenantId, requestId, jobId, { from: "not_a_cv", emailId, userId });
+  }
+
+  /**
    * The newest round and the counts. Before they are read, a round that was
    * left behind with no queued email is closed; see `closeRoundLeftEmpty`.
    */
@@ -373,7 +396,8 @@ export class JobReadingService {
    *    when the worker is back.
    * 3. The emails are picked from our own list: the oldest that are in and
    *    still to be read (they wait, or stopped at "fetched" because their
-   *    item was lost), or failed. The mailbox is not asked.
+   *    item was lost), or failed, or the one email HR named. The mailbox is
+   *    not asked.
    * 4. The round's row is saved. The database allows a job one unfinished
    *    round: of two clicks at the same moment one row is refused, and that
    *    click starts nothing.
@@ -392,7 +416,10 @@ export class JobReadingService {
     tenantId: string,
     requestId: string,
     jobId: string,
-    pick: { from: "waiting" } | { from: "failed"; emailId: string | null },
+    pick:
+      | { from: "waiting" }
+      | { from: "failed"; emailId: string | null }
+      | { from: "not_a_cv"; emailId: string; userId: string },
   ): Promise<StartReadingAnswer> {
     if (!z.uuid().safeParse(jobId).success) throw jobNotFound();
 
@@ -441,10 +468,11 @@ export class JobReadingService {
       }
     }
 
-    const picked =
-      pick.from === "failed" && pick.emailId
-        ? [pick.emailId]
-        : await this.jobEmails.findOldest(tenantId, jobId, pick.from, CV_READING_ROUND_SIZE);
+    // One email that HR named, or the oldest of the kind.
+    let picked: string[];
+    if (pick.from === "not_a_cv") picked = [pick.emailId];
+    else if (pick.from === "failed" && pick.emailId) picked = [pick.emailId];
+    else picked = await this.jobEmails.findOldest(tenantId, jobId, pick.from, CV_READING_ROUND_SIZE);
     if (picked.length === 0) return notStarted("nothing_to_read");
 
     let run: WorkRunRow;
@@ -460,7 +488,15 @@ export class JobReadingService {
 
     let marked: string[];
     try {
-      marked = await this.jobEmails.markQueued(tenantId, jobId, run.id, picked, pick.from);
+      marked = await this.jobEmails.markQueued(
+        tenantId,
+        jobId,
+        run.id,
+        picked,
+        pick.from,
+        // HR's word "this is a CV" is saved in the same statement.
+        pick.from === "not_a_cv" ? pick.userId : undefined,
+      );
     } catch (error) {
       // The round has a row and no email. It is ended, so it does not keep the button off.
       await stopReadingRound(rounds, tenantId, run.id, "work_failed");

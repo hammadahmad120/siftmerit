@@ -714,6 +714,19 @@ export function tryJobReadingAgain(
 }
 
 /**
+ * "Read it anyway": has one email of the "Not a CV" list read once more,
+ * with HR's word that it holds a CV. It costs one AI call. The same answers
+ * and refusals as `startJobReading`.
+ */
+export function readJobEmailAnyway(jobId: string, emailId: string): Promise<StartReadingAnswer> {
+  return apiFetch<StartReadingAnswer>(`/v1/jobs/${encodeURIComponent(jobId)}/reading/read-anyway`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ emailId }),
+  });
+}
+
+/**
  * Where a company's mailbox stands. `reconnect_needed`: Google no longer
  * accepts our access (the password changed, or access was removed), and
  * somebody must click Allow again.

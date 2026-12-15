@@ -19,7 +19,7 @@ const LISTS: Record<ReadingList, { title: string; intro: string }> = {
   not_a_cv: {
     title: "Not a CV",
     intro:
-      "The AI read the files of these emails and found no CV in them, so they are not among the candidates. Open one in Gmail to look at it yourself.",
+      "The AI read the files of these emails and found no CV in them, so they are not among the candidates. Open one in Gmail to look at it yourself. If it is a real CV, click “Read it anyway” and the AI reads it as one.",
   },
   duplicates: {
     title: "Duplicates",
@@ -141,28 +141,32 @@ function Tile(props: { count: number; label: string; onOpen?: () => void }) {
  * - Duplicates: an older email of an applicant whose newer CV was read.
  * - Could not be read: no file with text, or the email is gone from the
  *   mailbox.
- * - Had a problem: tried three times, and failed each time. It is the one
- *   list with a button, "Try again", because it is the one result that is
- *   not final.
+ * - Had a problem: tried three times, and failed each time. Its button is
+ *   "Try again", because it is the one result that is not final.
+ *
+ * "Not a CV" has a button too, "Read it anyway", for the few times the AI
+ * is wrong about a real CV: HR's click has the email read once more, with
+ * the AI told that a person says it holds a CV.
  *
  * The counts come from the step, which asks for the reading state anyway.
  * The emails of a list are asked for only when its popup is opened, 50 at a
  * time.
  *
- * `onTryAgain` starts a round of failed emails, one or (with `null`) all,
- * and answers whether a round started; the popup closes when it did.
- * `canTryAgain` is false while a round is in work: a job reads one round at
- * a time. `tryNote` is what the last such click brought when no round
- * started.
+ * `onTryAgain` starts a round of failed emails, one or (with `null`) all;
+ * `onReadAnyway` starts a round of one "not a CV" email. Both answer
+ * whether a round started; the popup closes when it did. `canStart` is
+ * false while a round is in work: a job reads one round at a time. `note`
+ * is what the last such click brought when no round started.
  */
 export function ReadingResults(props: {
   jobId: string;
   counts: JobReading["counts"];
-  canTryAgain: boolean;
-  tryNote: string | null;
+  canStart: boolean;
+  note: string | null;
   onTryAgain: (emailId: string | null) => Promise<boolean>;
+  onReadAnyway: (emailId: string) => Promise<boolean>;
 }) {
-  const { jobId, counts, canTryAgain, tryNote, onTryAgain } = props;
+  const { jobId, counts, canStart, note, onTryAgain, onReadAnyway } = props;
 
   // The list the popup shows. It is kept after closing, so the popup does
   // not lose its title while it goes away.
@@ -217,10 +221,10 @@ export function ReadingResults(props: {
     setOpen(false);
   }
 
-  /** "Try again" for one email, or with `null` for all. The popup closes when a round started. */
-  async function tryAgain(emailId: string | null) {
+  /** A click on a button of the popup. The popup closes when a round started. */
+  async function start(call: () => Promise<boolean>) {
     const mine = opening.current;
-    const started = await onTryAgain(emailId);
+    const started = await call();
     if (started && opening.current === mine) close();
   }
 
@@ -261,8 +265,8 @@ export function ReadingResults(props: {
           <div className="mb-3 flex justify-end">
             <button
               type="button"
-              onClick={() => void tryAgain(null)}
-              disabled={!canTryAgain}
+              onClick={() => void start(() => onTryAgain(null))}
+              disabled={!canStart}
               className={`disabled:opacity-60 ${QUIET_BUTTON_CLASSES}`}
             >
               Try all again
@@ -270,9 +274,9 @@ export function ReadingResults(props: {
           </div>
         ) : null}
 
-        {list === "failed" && tryNote ? (
-          <p role="status" className="mb-3 text-sm text-brand-light-navy">
-            {tryNote}
+        {note && (list === "failed" || list === "not_a_cv") ? (
+          <p role="status" className="mb-3 text-sm font-medium">
+            {note}
           </p>
         ) : null}
 
@@ -312,14 +316,18 @@ export function ReadingResults(props: {
                         <StateLabel tone={label.tone}>{label.label}</StateLabel>
                       </span>
                     ) : null}
-                    {list === "failed" ? (
+                    {list === "failed" || list === "not_a_cv" ? (
                       <button
                         type="button"
-                        onClick={() => void tryAgain(email.id)}
-                        disabled={!canTryAgain}
+                        onClick={() =>
+                          void start(() =>
+                            list === "failed" ? onTryAgain(email.id) : onReadAnyway(email.id),
+                          )
+                        }
+                        disabled={!canStart}
                         className="ml-auto rounded-lg border border-brand-navy/30 px-3 py-1 text-sm font-medium enabled:hover:border-brand-navy focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-navy disabled:opacity-60"
                       >
-                        Try again
+                        {list === "failed" ? "Try again" : "Read it anyway"}
                       </button>
                     ) : null}
                   </div>

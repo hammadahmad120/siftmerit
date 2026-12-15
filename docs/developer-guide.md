@@ -221,7 +221,8 @@ A Next.js 16 app with React 19 and Tailwind 4, using the App Router and a `src` 
 - `src/components/job-list.tsx`, `job-form.tsx`, `subject-words-field.tsx`, `back-to-jobs.tsx`: the browser parts of the list and the form.
 - `src/components/job-frame.tsx`, `job-path.tsx`, `step-bar.tsx`, `job-landing.tsx`, `job-details.tsx`, `step-placeholder.tsx` and `src/lib/job-steps.ts`: a job's frame, the row of steps, the bar at the bottom, and the steps that need little (section 10).
 - `src/components/job-requirements.tsx`, `requirement-list.tsx`, `requirement-card.tsx`, `requirement-add.tsx`, `confirm-dialog.tsx` and `src/lib/use-ask-while.ts`: the requirements step (section 13).
-- `src/components/job-reading.tsx`, `reading-could-not-read.tsx` and `list-dialog.tsx`: the CV reading step as far as it is built, its first tile, and the popup that shows a list (section 17).
+- `src/components/job-reading.tsx`, `reading-results.tsx`, `list-dialog.tsx` and `banner.tsx`: the CV reading step, its tiles with their popup, the popup that shows a list, and the banner (sections 17 and 20).
+- `src/components/ai-icon.tsx`: the small robot that marks AI at work, in the requirements step and the CV reading step.
 - `src/components/job-applications.tsx`: the applications step: the mailbox search of a job (section 14), with the list of the emails found below it, `job-email-list.tsx` (sections 15 and 16).
 - `src/components/state-label.tsx`: the small coloured label with a dot that says how something stands ("Connected", "Searched"). The mailbox section and the applications step use it.
 - `src/app/(dashboard)/settings/page.tsx` and `settings/mailbox/callback/page.tsx`: the Settings page and the page Google sends the browser back to (section 7).
@@ -600,7 +601,7 @@ There are three queues.
 | `mail-search` | One page of one mail search for one job (section 14) | 3, waits of 5 and 10 seconds | 5 |
 | `cv-reading` | One email of one reading round of one job (section 17) | 3, waits of 5 and 10 seconds | 10 |
 
-"At the same time" counts for the whole queue, not per company: one worker program runs 10 reading items whichever company they belong to, and the queue hands them out in the order they arrived. A second worker program started beside the first gives 20. That one company's many items stand in front of another's is an open point for task 30.
+"At the same time" counts for one worker program, not per company: one worker program runs 10 reading items whichever company they belong to. A second worker program started beside the first gives 20, and a third 30. Since task 30 the `cv-reading` queue has a ceiling of 30 over all worker programs together, so a fourth adds safety and no speed; and it hands its items out by a number, so that rounds take turns (section 20). The other two queues hand out their items in the order they arrived.
 
 Each kind of work gets its own queue, because a queue hands out its items in the order they arrived and has its own setting for how many run at the same time. A draft that HR is watching must not wait behind hundreds of CVs.
 
@@ -774,7 +775,7 @@ The keys of the requirements queue start with `bull:requirements:`; its items ha
 - **Redis saves to disk only from time to time.** A crash of the machine can lose the items added since the last snapshot. Fine for development; for production see the open points in [decisions.md](decisions.md).
 - **A handler that returns has told the queue "completed", whatever the run's row says.** The requirements handler returns after it marked a run failed for an empty list, because there is nothing to try again. Look at the row in Postgres, not at the queue, to know how a run ended.
 - **Until the SQL file `20261208120000_job_emails.sql` is applied, every read of `work_runs` and of `jobs` fails,** because the repositories ask for the columns `note` and `mailbox_address`.
-- **Items are handed out in the order they arrived.** One company's 200 items stand in front of another company's 5. Taking turns needs more than small items; it is an open point for task 30.
+- **Two queues hand out their items in the order they arrived,** `requirements` and `mail-search`. In `cv-reading` an item carries its place in its round as its number (BullMQ's `priority`), and the lowest number goes first, so a round of 5 does not wait behind another company's round of 50 (section 20). An item without a number would go before every item with one; no such item is added.
 - **This Redis is shared by everything on the machine that points at port 6379.** Another project using it with a queue of the same name as one of ours would mix its items with ours. Nothing else uses it today.
 
 ## 10. Jobs
@@ -851,13 +852,13 @@ A job is worked on in steps: Job, Requirements, Applications, CV reading, Candid
 /jobs/<id>/candidates    step 4, not built yet
 ```
 
-- **The steps are written once,** in `src/lib/job-steps.ts`: name, address, who does the work, what the step is for, and which step a job is at. That follows from two things the frame knows of a job, its status and how many of its listed emails are in (`emailsIn`): a draft is at Requirements, an open job at Applications, and an open job with at least one email that is in at CV reading. `stepJobIsAt` says that, and `stepJobOpensOn` says where a job opens: on the same step, except that a job at CV reading still opens on Applications, because CV reading has only its button so far (section 17). The task that builds its page removes that exception. A task that builds a step adds its page and, if needed, its rule there.
+- **The steps are written once,** in `src/lib/job-steps.ts`: name, address, who does the work, what the step is for, and which step a job is at. That follows from two things the frame knows of a job, its status and how many of its listed emails are in (`emailsIn`): a draft is at Requirements, an open job at Applications, and an open job with at least one email that is in at CV reading. `stepJobIsAt` says that, and `stepJobOpensOn` says where a job opens: on the same step. Until task 30 a job at CV reading opened on Applications, because CV reading had only its button. A task that builds a step adds its page and, if needed, its rule there.
 - **The frame** (`[jobId]/layout.tsx` and `job-frame.tsx`) loads the job once and shares it with every step through `useJob()`. Moving between steps does not load the job again. It shows the title, the status and the row of steps. A step tells the frame what it changed: `setJobState` after the requirements were confirmed or opened again, `setEmailsIn` after a mail search ended or an email was left out.
 - **Each step loads its own data when it is opened.** A step that is not on the screen calls nothing.
 - **The row of steps** (`job-path.tsx`) shows what is done (a tick), which step the job is at (a purple number) and what is locked. Done steps and the job's own step are links. The step on the screen has a soft ring around its marker and a dark, heavy name.
 - **The bar at the bottom** (`step-bar.tsx`) is fixed to the bottom of the window. Left: "Back". Middle: one line, a count or the reason the button is off. Right: the step's own action, named for what it does ("Confirm requirements"), or "Next" on a step that is already done. A step that has no action of its own and is left with a plain "Next", which is Applications, hands the bar `nextOff`: "Next" is then always drawn, and switched off while the way on is not open, with the reason in the middle. Every step puts the bar at the end of its content and hands it its action; the bar works out "Back" and "Next" itself.
-- **Four rules.** The button says what it does, because finishing a step changes the job. "Back" only looks and never undoes. Opening a job lands on the step it is at (with the one exception above). The step is part of the address, so a reload stays on it and the browser's back button works.
-- **A step with no screen yet** shows `step-placeholder.tsx`: what the step will do, and either what unlocks it or that it is not built. A step that is built in part hands the placeholder two things for when it is open: a sentence that says what works already, and the note and the action of the bar. CV reading does that. A step that is built shows the same placeholder while it is locked: the Applications page of a job whose requirements are not confirmed.
+- **Four rules.** The button says what it does, because finishing a step changes the job. "Back" only looks and never undoes. Opening a job lands on the step it is at. The step is part of the address, so a reload stays on it and the browser's back button works.
+- **A step with no screen yet** shows `step-placeholder.tsx`: what the step will do, and either what unlocks it or that it is not built. A step that is built in part can hand the placeholder two things for when it is open: a sentence that says what works already, and the note and the action of the bar. No step does that today; CV reading did until task 30. A step that is built shows the same placeholder while it is locked: the Applications page of a job whose requirements are not confirmed, and the CV reading page of a job with no email that is in.
 
 ### Traps
 
@@ -995,7 +996,9 @@ It makes one tiny real call, booked on that company, and prints the checked answ
 - **The strict answer form allows no optional fields.** A field that can be empty is written as nullable (`z.string().nullable()`), not optional.
 - **The strict form takes a list of objects and a fixed list of words** (`z.array(z.object(...))`, `z.enum([...])`), seen with the requirements draft. It has no rule for a text's length or a list's size, so the caller's check by code keeps those. A nullable field works: the CV call has one, `totalYears` (`z.number().nullable()`), and all 44 calls of its first two rounds passed the form (2026-12-11).
 - **The answer's structure is not written in the instructions.** It travels in its own part of the request, as the schema. The instructions only say what the fields mean and how to choose between the allowed values.
-- **The wrapper tries a call once.** A second try is the work item's own retry. The retry on "slow down" and the limit on calls side by side come with task 30.
+- **The wrapper tries a call once.** A second try is the work item's own retry. It never waits and tries again itself: after a "slow down" it starts the pause of the AI calls and throws, and the item's handler puts the item aside (section 20).
+- **Before a call the wrapper reads the pause note in Redis,** when it was built with a pause keeper. The worker hands one in; the development commands do not. While a pause is on no call is made, the error's word is `paused`, and nothing is written to the cost log, because there was no call.
+- **A 429 answer is one of two things.** "Slow down" (`rate_limited`), which waits, and "no credit" (`no_credit`), which does not: the AI service uses the same number for both and tells them apart in the body.
 - **A failed call can cost nothing and is still logged**, with zero tokens. A wrong answer costs its full price.
 - **If the cost row cannot be written, the answer is still given back.** The numbers are then in an error log line, "ai call: the cost log row was not saved".
 - **The library's own error message can repeat what we sent.** It is kept in `AiCallError.cause` for a developer and never logged; the check command prints it in development only.
@@ -1571,7 +1574,7 @@ A column on the email's own row, `job_emails.reading_status`:
 | What | Where | Its job |
 |---|---|---|
 | `job_emails` reading columns, `job_email_files`, `save_job_email_reading`, the two "Leave out" functions | `supabase/migrations/20261210120000_job_email_reading.sql` | The status, the table of texts, the one new function, and the undo in "Leave out" |
-| `JobEmailRepository` | `packages/core/src/job-emails.repository.ts` | `findOldest`, `markQueued`, `findForReading`, `saveReading`, `returnQueuedToWaiting`, `countUnfinishedInRound`, `markReadingFailed`, `readingCounts`, `listCouldNotRead` |
+| `JobEmailRepository` | `packages/core/src/job-emails.repository.ts` | `findOldest`, `markQueued`, `findForReading`, `saveReading`, `returnQueuedToWaiting`, `countUnfinishedInRound`, `markReadingFailed`, `readingCounts`, `listByReadingStatus` |
 | The status `could_not_read`, the wider rule on `reading_error`, `save_job_email_reading` made anew | `supabase/migrations/20261210150000_job_email_could_not_read.sql` | Task 27: the database learns the new result. No table, no column, no change to the "Leave out" functions |
 | `fetchJobEmail`, `filesToKeep` | `packages/core/src/cv-reading/fetch-email.ts` | One email: look whether it is still to be read, ask the mailbox, tidy, check, save |
 | `checkEmailFiles`, `hasEnoughText`, `FILE_TEXT_MIN_CHARS` | `packages/core/src/cv-reading/free-check.ts` | The free check: "does any file have text", and from how many characters a text counts |
@@ -1582,10 +1585,10 @@ A column on the email's own row, `job_emails.reading_status`:
 | `CvReadingQueue`, `createCvReadingWorker`, `putAside` | `packages/core/src/queue.ts` | The queue, and stepping aside |
 | `runCvReadingWorkItem` | `services/worker/src/handlers/cv-reading.handler.ts` | One try of one email |
 | `JobReadingService`, controller, routes | `services/api/src/services/job-reading.service.ts` and beside it | The rules of a click |
-| `JobReadingStep` | `apps/web/src/components/job-reading.tsx` | The button, its line, the asking |
-| `ReadingCouldNotRead` | `apps/web/src/components/reading-could-not-read.tsx` | The tile "Could not be read" and the popup with its emails |
+| `JobReadingStep` | `apps/web/src/components/job-reading.tsx` | The page of the step: the main card with the button, the asking, the banner (section 20) |
+| `ReadingResults` | `apps/web/src/components/reading-results.tsx` | The five tiles and the popup with a tile's emails (section 20) |
 | `ListDialog` | `apps/web/src/components/list-dialog.tsx` | A popup that shows something and has "Close"; the second kind beside `ConfirmDialog` |
-| `toEmailDetails`, `gmailLink` | `services/api/src/lib/email-details.ts` | What a row shows of one email, for the Applications list and the "could not be read" list alike |
+| `toEmailDetails`, `gmailLink` | `services/api/src/lib/email-details.ts` | What a row shows of one email, for the Applications list and the lists of the CV reading step alike |
 
 ### The addresses
 
@@ -1593,10 +1596,11 @@ A column on the email's own row, `job_emails.reading_status`:
 |---|---|
 | `GET /v1/jobs/:jobId/reading` | The counts of the emails that are in, by status, and the job's newest round: `running`, `stopped`, `done` or `failed` with a reason |
 | `POST /v1/jobs/:jobId/reading/start` | Starts a round of the oldest emails still to be read: those that wait, and those left over at `fetched`. 202 when started. 200 with `started: false` and a reason when not: `round_running`, `round_stopped` or `nothing_to_read` |
-| `POST /v1/jobs/:jobId/reading/try-again` | The same for failed emails: the one named by `emailId`, or all. It has no button yet. It does not take a `could_not_read` email: that result is final |
-| `GET /v1/jobs/:jobId/reading/could-not-read` | The job's emails that are in and could not be read, oldest first, 50 a call: sender, file names, the time received, a Gmail link and the reason word. `?offset=50` gives the next ones, and `nextOffset` in the answer says whether there are any. It only reads |
+| `POST /v1/jobs/:jobId/reading/try-again` | The same for failed emails: the one named by `emailId`, or all. Its buttons are in the popup of "Had a problem" since task 30. It does not take a `could_not_read` email: that result is final |
+| `POST /v1/jobs/:jobId/reading/read-anyway` | "Read it anyway", since task 30: a round of the one "not a CV" email named by `emailId`, with HR's word that it holds a CV (section 20) |
+| `GET /v1/jobs/:jobId/reading/emails?list=...` | One list of the step, since task 30: `not_a_cv`, `duplicates`, `could_not_read` or `failed`. The job's emails that are in and ended that way, oldest first, 50 a call: sender, file names, the time received, a Gmail link and, where the list has one, the reason word. `&offset=50` gives the next ones, and `nextOffset` in the answer says whether there are any. It only reads. It took the place of `.../reading/could-not-read` |
 
-The first three answer with counts and a round's state, never an email's subject, sender or text. The fourth answers with senders and file names, as the Applications list does. 409 when the job is not open, no mailbox is connected, its access has ended or it is another mailbox than the job's; 503 when the queue cannot be reached.
+The four that start or count answer with counts and a round's state, never an email's subject, sender or text. The list answers with senders and file names, as the Applications list does. 409 when the job is not open, no mailbox is connected, its access has ended or it is another mailbox than the job's; 503 when the queue cannot be reached.
 
 ### The path of one click
 
@@ -1699,15 +1703,17 @@ A round of 50 one-file emails is 4,000 units and never waits. The next round sta
 
 ### The tile and its popup
 
-Under the placeholder's text stands the first tile of the step's page, once the job has had a round: the number, "Could not be read", and the link "Open the emails" when the number is above 0. The number comes with the reading state the step asks for anyway. The emails are asked for only when the popup opens, 50 at a time, with "Show more" by position: the list is short, and it changes only when HR leaves one of its emails out.
+Since task 30 this tile is one of five, and its popup one of four lists of one component; section 20 has the page as it is now. What follows is the tile of task 27, which is unchanged in what it shows.
+
+Under the main card stands the tile, once the job has had a round: the number, "Could not be read", and the link "Open the emails" when the number is above 0. The number comes with the reading state the step asks for anyway. The emails are asked for only when the popup opens, 50 at a time, with "Show more" by position: the list is short, and it changes only when HR leaves one of its emails out.
 
 A row of the popup has two lines: the sender's name, the address, the date and the "Gmail" link; then the file's name and the reason as an amber label ("Scanned or no text", "File could not be opened", "Over 10 MB", "No PDF or Word file"), with the full sentence when the mouse rests on it. The popup only shows: no button in it changes anything. It is a `ListDialog`, the same `<dialog>` element as `ConfirmDialog`, with "Close" in place of a question.
 
-The rest of the user's picture of the page (the main card, the tiles "CVs read" and "Not a CV", a fourth tile) is added by the tasks that make each true.
+Since task 30 an email that is gone from the mailbox is on this list too, with the label "No longer in the mailbox".
 
 ### The button
 
-`JobReadingStep` keeps the placeholder's text and puts a button and one line into the bar. The button says "Start reading" the first time and "Read the next 12" after that. It is off while nothing waits or a round is unfinished. "Waits" counts the waiting emails and, when no round is unfinished, those left over at `fetched`. The line counts the finished emails as read and names each result that has a number above 0. While a round runs the page asks for the state every 3 seconds, and that asking always ends: the round is done or failed; the API says it stopped; the page is left; the sign-in ended or the job is gone; or 10 minutes have passed, with a line that says to reload.
+Since task 30 the button stands in the step's main card and not in the bar (section 20). The button says "Start reading" the first time and "Read the next 12" after that. It is off while nothing waits or a round is unfinished. "Waits" counts the waiting emails and, when no round is unfinished, those left over at `fetched`. The card counts the finished emails as read, and the tiles count each result. While a round runs the page asks for the state every 3 seconds, and that asking always ends: the round is done or failed; the API says it stopped; the page is left; the sign-in ended or the job is gone; or 10 minutes have passed, with a line that says to reload.
 
 ### Traps
 
@@ -1872,16 +1878,123 @@ Marking "not a CV" and marking a failure are one `update` each, with "still this
 
 ### When the AI step fails
 
-The step throws an `AiCallError`, and the item's next try skips the fetch. The fetch and the AI step share the item's three tries. After the last one the email is `failed` with `ai_failed` (the model was away, slow, or refused the call) or `ai_answer_refused` (an answer came and did not pass the form or the check). Its saved text stays. HR's "Try again" queues the email anew, and it is then fetched again from the start.
+The step throws an `AiCallError`, and the item's next try skips the fetch. The fetch and the AI step share the item's three tries. After the last one the email is `failed` with `ai_failed` (the model was away, slow, or refused the call) or `ai_answer_refused` (an answer came and did not pass the form or the check). Its saved text stays. HR's "Try again" queues the email anew, and it is then fetched again from the start. Trouble with the AI service as a whole never ends here: the pause, a wrong key and used-up credit fail no email (section 20).
 
 ### Traps
 
 - **The round is open while an AI call is on its way.** A round is done when none of its emails is `queued` or `fetched` (`countUnfinishedInRound`). With "queued" alone, the item that finishes first would close the round over the others' heads, and a later try of theirs would be skipped.
 - **An email left at `fetched` is picked again.** When its item was lost after the fetch, nothing marks it. The next round takes it with the waiting ones and fetches it anew.
-- **A wrong OpenAI key or used-up credit fails every email after three tries.** Nothing stops the round for it. The retry on "slow down" is task 30.
+- **A wrong OpenAI key or used-up credit stops the round at the first refused call,** since task 30. Before, every email failed after three tries (section 20).
 - **A link once with and once without `https://` is kept twice.**
 - **The instructions' examples are made up on purpose.** None is a person or a line of the test set, because the eval measures this call on those CVs.
 - **The answer cards are "as of" November 2026, and the call counts to today.** `readJobEmailCv` takes `today` for that: the eval of task 31 hands it each card's date.
 - **Reading the same CVs again needs a statement by hand in the database,** because a result is final: delete the job's rows in `candidates` and set its `candidate`, `duplicate` and `not_a_cv` emails back to `waiting` with no round.
 - **`npm test` covers none of this.** The SQL file was checked with 80 checks on an in-memory Postgres (PGlite, not the version Supabase runs), the check and the reading function with 60, and the work item with 20, against stand-ins, all in a scratch folder.
 - **Seen on 2026-12-11, two rounds of the test job's 23 emails:** 19 candidates, 2 duplicates (one file sent three times; the newest is the candidate), 1 not a CV (the invoice) and 1 could not be read. 44 calls, all good on the first try, about $0.0003 and 2.7 to 3.6 seconds each. The 14 made-up CVs match their answer cards in name, city, country and years. On the 5 real CVs the years differed by one from the card in two cases and moved between the rounds: the model's counting is not fully steady.
+
+## 20. CV reading: the AI calls of a round, and the page
+
+Task 30. It made a round safe against the AI service's limits and gave step 3 its real page. No new table: one SQL file adds two columns to `job_emails`.
+
+### The idea
+
+Every company's AI calls go out under one key, so the AI service counts them together. Three things can go wrong with it as a whole, and none of them is the fault of an email:
+
+- it says "slow down" (too many calls or tokens in a minute);
+- it refuses our key;
+- our account has no credit left.
+
+So none of them fails an email or uses one of its three tries. The first makes every AI call wait; the other two stop the round at once. One rule tells the two kinds of trouble apart everywhere:
+
+| | Trouble with the whole service | Trouble with one email |
+|---|---|---|
+| The email | waits again (or keeps its saved text as `fetched`) | `failed`, with a reason word |
+| The round | stops | goes on |
+| HR's button | "Start reading" | "Try again" |
+
+### The pause of the AI calls
+
+`packages/core/src/ai/ai-pause.ts`. The pause is one key in Redis, `siftmerit:ai-pause`, with a lifetime: Redis deletes it when the pause is over, so nothing has to end a pause, and every worker program sees the same one. "How long still" is the key's remaining lifetime.
+
+1. A call gets a 429 answer. The wrapper reads the body: one of six words of the AI service (`insufficient_quota`, `credit_balance_exhausted` and four spending limits) means "no credit", which is `no_credit` and no pause. Anything else is "slow down", `rate_limited`.
+2. For "slow down" the wait is the header `Retry-After` in seconds, kept between 1 second and 2 minutes, and 60 seconds when there is none (`aiPauseMsFrom`).
+3. The wrapper starts the pause for that long. A pause that is on and longer is not cut short.
+4. It writes the refused call to the cost log, at $0, and throws an `AiCallError` with the wait in `waitMs`.
+5. Every later call reads the note first. While it is there the wrapper makes no call, writes no cost row and throws `paused` with the rest of the pause.
+
+When Redis cannot be read for the note, the call goes on as if there were no pause.
+
+### What a work item does with it
+
+In `cv-reading.handler.ts`, before the usual plan for a failed try:
+
+| The AI call ended with | The item |
+|---|---|
+| `paused` or `rate_limited`, and the item was put aside fewer than 3 times | counts one more in its `aiWaits` and is put aside for the rest of the pause plus 0 to 5 random seconds (`putAsideForAi`). Not a try |
+| `paused` or `rate_limited`, the fourth time | stops the round with `ai_busy` |
+| `bad_key` | stops the round with `ai_setup`, and logs an error line |
+| `no_credit` | stops the round with `ai_no_credit`, and logs an error line |
+| anything else | as before: tried again, and `failed` after the third try |
+
+A stopped round sends its queued emails back to waiting. An email whose text is saved stays `fetched`, and the next round picks it with the waiting ones.
+
+A requirements draft does the same in `requirements.handler.ts`: put aside up to 3 times, then failed as `ai_unavailable`; `no_credit` ends it at once, like a wrong key.
+
+`aiWaits` travels in the work item, beside the IDs. It is a count and holds nothing of a person.
+
+### The ceiling and the turns
+
+Both in `packages/core/src/queue.ts`.
+
+- **The ceiling.** `CV_READING_CEILING = 30`: the most emails in work at the same moment over all worker programs (BullMQ's "global concurrency"). The queue keeps the number in Redis, and `WorkQueue` sets it each time a program connects; the API and the worker both build a `CvReadingQueue`, so it is set whichever starts. Each worker still takes `CV_READING_AT_A_TIME`, 10.
+- **The turns.** `addRound` gives each email its place in the round as its number in the queue, 1 for the first. The queue hands out the lowest number first and equal numbers in the order they arrived: every round's first email, then every round's second. The API hands the emails over oldest first, in the order they were picked, because the database answers the marked emails in no fixed order.
+
+The numbers behind the ceiling, read on 2026-12-15: the account's limit for `gpt-6-luna` is 2,000,000 tokens and 5,000 requests a minute. A CV call is about 1,900 tokens and 2 seconds; ten emails side by side use about 225,000 tokens a minute, and by estimate twice that once task 32 adds the second call. So no counter stands in front of the AI calls: the queue's two numbers are the limit, and the pause is the net under it.
+
+### The page
+
+`job-reading.tsx` and `reading-results.tsx`.
+
+- **The main card:** the tag "Read by AI", the count ("Read 50 of 77", or "22 emails are waiting to be read" before the first round), a progress bar that is purple while a round runs, one sentence on where the reading stands, and the step's button ("Start reading", then "Read the next 27"). The button is gone when nothing waits.
+- **Five tiles,** once the job has had a round: Candidates, Not a CV, Duplicates, Could not be read, Had a problem. "Read" in the card is the sum of the first four; "Could not be read" counts the emails gone from the mailbox too. A tile with 0 has no link, and Candidates has none at all until task 36.
+- **One popup** (`ListDialog`) shows the emails of a tile, 50 at a time: the row of task 27, with a label at the end ("A newer CV was read", or the reason) and, on two lists, a button.
+- **The banner** (`banner.tsx`): a round that stopped for the AI service is told at the top of the step, amber for "busy" and red for "not available". It stays until HR closes it or starts reading again. It shows only on a page that saw the round running; a page opened later says nothing about it, because nobody knows then whether the service is still in trouble. Every other reason a round stopped for is a red line in the card.
+- **The bar** has "Back", the count, and "Next" switched off until step 4 is built.
+
+A locked step shows the placeholder, as every step does.
+
+### "Try again" and "Read it anyway"
+
+Both start a round, through `startRound` in the API's service, so both obey "one round at a time" and get numbers in the queue like any round.
+
+- **"Try again"** on an email of "Had a problem", and "Try all again" above the list: a round of failed emails, the one named or the oldest 50. The address is task 26's.
+- **"Read it anyway"** on an email of "Not a CV": a round of that one email. The statement that queues it writes HR's word on it, `cv_confirmed_at` and `cv_confirmed_by`. The email is fetched anew. `readJobEmailCv` sees the word, adds a paragraph to the instructions ("a person confirms that one of these files is the applicant's CV"), and refuses an answer "not a CV" (`said_not_a_cv`), which tries the call again. So the email ends as a candidate, as a duplicate, or after three tries under "Had a problem". The word stays on the email for every later reading.
+
+### The pieces
+
+| Piece | Where | Its job |
+|---|---|---|
+| `createAiPause`, `aiPauseMsFrom` | `packages/core/src/ai/ai-pause.ts` | The pause note, and the length of a pause |
+| `createAiCaller` | `packages/core/src/ai/call.ts` | Reads the note, tells "slow down" from "no credit", starts the pause |
+| `putAsideForAi`, `AI_WAITS_MAX`, `CV_READING_CEILING`, `addRound` | `packages/core/src/queue.ts` | The count of an item's waits, the ceiling, the numbers of a round |
+| `runCvReadingWorkItem`, `runRequirementsWorkItem` | `services/worker/src/handlers/` | Put aside, or stop |
+| `listByReadingStatus`, `markQueued` | `packages/core/src/job-emails.repository.ts` | A list of the step; queuing a round, with HR's word for "Read it anyway" |
+| `listEmails`, `tryAgain`, `readAnyway` | `services/api/src/services/job-reading.service.ts` | The rules of the lists and the clicks |
+| `JobReadingStep`, `ReadingResults`, `Banner`, `AiIcon` | `apps/web/src/components/` | The page |
+| `20261215120000_job_email_cv_confirmed.sql` | `supabase/migrations/` | The two columns of HR's word |
+
+### Traps
+
+- **The worker reads `cv_confirmed_at` for every email.** Without the SQL file of task 30 each email of a round fails three times with `work_failed`.
+- **An email left at `fetched` by a stopped round is fetched again** by the next one, like an email whose item was lost. It costs a mail call and no money.
+- **Calls that were in the air when the pause started are still refused,** each with its own row at $0. Up to nine.
+- **The pause skips the fetch of nothing.** An item fetches its email and saves the text first, and is put aside at the AI step.
+- **A pause can be made by hand,** to see it: `redis-cli set siftmerit:ai-pause 1 PX 40000`. `redis-cli del siftmerit:ai-pause` ends one.
+- **A changed ceiling takes hold at the next start** of the API or the worker, not while they run.
+- **The turns are per round, not per company,** and the time a round started plays no part: the emails of a new small round go before the late emails of a big one. A stricter rule is an open point.
+- **The banner is not shown after a reload.** That is on purpose.
+- **"Read it anyway" on something that is no CV** gives a candidate made of whatever the AI found, or an email under "Had a problem". HR is the check.
+- **Do not run a code formatter over the web app's files.** The repo has no formatter settings, and a formatter with its own defaults rewrites lines that were not changed.
+- **`npm test` covers none of this.** Checked in a scratch folder: the wrapper against a pretend AI service on the development machine (21 checks); the pause note, `putAsideForAi`, the turns and the ceiling on an empty database of the local Redis with the real queue library (18); the handlers, the order of a round, the list address and "Read it anyway" against stand-ins (57); the new list function against the real database, reading only (5); the SQL file on an in-memory Postgres (PGlite, not the version Supabase runs; 11).
+- **Seen on 2026-12-15:** a wrong key stopped two rounds, with 17 refused calls at $0 and no failed email; two full rounds then read the 22 emails, 44 calls, all good on the first try.
+

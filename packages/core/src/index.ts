@@ -148,6 +148,7 @@ export type {
   JobEmailInGroupCursor,
   JobEmailInGroupRow,
   JobEmailResultRow,
+  PickedFrom,
   LeaveOutResult,
   NewJobEmail,
   NewJobEmailFile,

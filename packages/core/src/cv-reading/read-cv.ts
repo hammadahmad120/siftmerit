@@ -91,9 +91,20 @@ THE BOXES
 
 In the text, email addresses and long numbers were replaced by the words [EMAIL] and [NUMBER]. Never write these two words into the form.`;
 
-/** Our words to the model, with the date a job that runs "until present" is counted to. */
-function instructionsFor(today: Date): string {
-  return `${INSTRUCTIONS}\n\nToday's date is ${today.toISOString().slice(0, 10)}.`;
+/**
+ * Added to the instructions when HR has said "this is a CV" with "Read it
+ * anyway": the model said "not a CV" of this email before, and a person who
+ * looked at it says otherwise.
+ */
+const CONFIRMED = `A person at the company has looked at these files and confirms that one of them is the applicant's CV, although it may not look like a usual CV. So do not answer "not a CV": isCv is true, cvFile names the file that is most like a CV, and you fill the form from that file as far as it goes.`;
+
+/**
+ * Our words to the model, with the date a job that runs "until present" is
+ * counted to, and with HR's word when HR has given it.
+ */
+function instructionsFor(today: Date, confirmed: boolean): string {
+  const date = `Today's date is ${today.toISOString().slice(0, 10)}.`;
+  return [INSTRUCTIONS, ...(confirmed ? [CONFIRMED] : []), date].join("\n\n");
 }
 
 /**
@@ -145,8 +156,9 @@ export type CvReading =
  *   no_name         it says "CV" and gives no name
  *   name_not_in_cv  the name it gives does not stand in the CV's text
  *   file_not_sent   several files were sent, and it names one that was not
+ *   said_not_a_cv   it says "not a CV" of an email HR has confirmed as one
  */
-export type CvRefusal = "no_name" | "name_not_in_cv" | "file_not_sent";
+export type CvRefusal = "no_name" | "name_not_in_cv" | "file_not_sent" | "said_not_a_cv";
 
 /** Postgres cannot store this character in a text column. */
 const NUL = /\u0000/g;
@@ -345,6 +357,10 @@ export async function readJobEmailCv(
 
   const texts = files.map((file) => file.text.slice(0, CV_FILE_CHARS_MAX));
 
+  // HR clicked "Read it anyway" on this email: the model is told so, and an
+  // answer "not a CV" is refused, which tries the call again.
+  const confirmed = email.cv_confirmed_at !== null;
+
   // The wrapper's check answers only "use it" or "refuse it". What the
   // check made of the answer, and why it refused one, is kept here.
   const checked: { reading: CvReading | null; refused: CvRefusal | null } = {
@@ -358,7 +374,7 @@ export async function readJobEmailCv(
       tenantId,
       jobId,
       traceId,
-      instructions: instructionsFor(input.today ?? new Date()),
+      instructions: instructionsFor(input.today ?? new Date(), confirmed),
       // The text of a person: always masked. Each file is its own block.
       data: texts.map((text, index) => ({
         label: FILE_LABELS[index] ?? "first_file",
@@ -367,6 +383,10 @@ export async function readJobEmailCv(
       })),
       answer: { name: "cv_read", schema: cvAnswerSchema },
       check: (given, sent) => {
+        if (confirmed && !given.isCv) {
+          checked.refused = "said_not_a_cv";
+          return null;
+        }
         const result = checkCvAnswer(given, sent);
         if (!result.ok) {
           checked.refused = result.why;

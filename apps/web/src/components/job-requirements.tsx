@@ -14,6 +14,7 @@ import {
   type Requirement,
   type RequirementKind,
 } from "@/lib/api";
+import { AiIcon } from "@/components/ai-icon";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { useJob } from "@/components/job-frame";
 import { RequirementList } from "@/components/requirement-list";
@@ -111,14 +112,8 @@ const FAILURE_SENTENCES: Record<string, string> = {
 
 const FAILURE_OTHER = "The draft did not finish. Try again.";
 
-/** The small purple star that marks what the AI did or is doing. */
-function Spark() {
-  return (
-    <span aria-hidden="true" className="text-brand-purple">
-      ✦
-    </span>
-  );
-}
+/** The AI mark inside a sentence: as tall as the letters, and purple. */
+const AI_ICON_IN_TEXT = "inline-block size-[1.2em] align-[-0.2em] text-brand-purple";
 
 /** One line that counts the list: "13 requirements · 6 must-have · 5 preferred · 2 nice to have". */
 function countLine(requirements: Requirement[]): string {
@@ -402,7 +397,7 @@ export function JobRequirements() {
       {hasList ? (
         <div>
           <p className="inline-flex items-center gap-1.5 rounded-full bg-brand-purple/10 px-2.5 py-0.5 text-xs font-medium text-brand-purple">
-            <Spark /> Drafted by AI
+            <AiIcon className="size-3.5" /> Drafted by AI
           </p>
           {canDraft ? (
             <p className="mt-2 text-sm">
@@ -423,7 +418,7 @@ export function JobRequirements() {
       {!hasList && !drafting ? (
         <div className="rounded-lg bg-brand-cream p-5">
           <p className="font-medium">
-            <Spark /> Let AI draft the requirements
+            <AiIcon className={AI_ICON_IN_TEXT} /> Let AI draft the requirements
           </p>
           <p className="mt-2 max-w-2xl text-sm">
             The AI reads your job description and lists what a candidate needs. Every CV is later
@@ -447,7 +442,7 @@ export function JobRequirements() {
       <div role="status">
         {drafting ? (
           <p className="mt-3 text-sm font-medium first:mt-0">
-            <Spark /> AI is reading your job description...
+            <AiIcon className={AI_ICON_IN_TEXT} /> AI is reading your job description...
           </p>
         ) : null}
 

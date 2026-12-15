@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { AiIcon } from "@/components/ai-icon";
 import { Banner } from "@/components/banner";
 import { useJob } from "@/components/job-frame";
 import { ReadingResults } from "@/components/reading-results";
@@ -11,6 +12,7 @@ import {
   ApiError,
   apiFailureMessage,
   getJobReading,
+  readJobEmailAnyway,
   startJobReading,
   tryJobReadingAgain,
   type JobReading,
@@ -177,8 +179,8 @@ export function JobReadingStep() {
   const [starting, setStarting] = useState(false);
   // What the last click on the card's button brought, when it was not a started round.
   const [clickNote, setClickNote] = useState<string | null>(null);
-  // The same for a "Try again" in the popup of "Had a problem".
-  const [tryNote, setTryNote] = useState<string | null>(null);
+  // The same for a click in a popup: "Try again" or "Read it anyway".
+  const [popupNote, setPopupNote] = useState<string | null>(null);
   // A round stopped for the AI service while this page watched it.
   const [aiStop, setAiStop] = useState<AiStop | null>(null);
   // The round this page saw running last, to notice the moment it stops.
@@ -263,16 +265,17 @@ export function JobReadingStep() {
 
   /**
    * Asks the API to start a round, and puts its answer on the page. `call`
-   * is the start of a round of waiting emails or of failed ones. It answers
-   * whether a round started, and otherwise the sentence for HR, or null
-   * when the state on the page says it already.
+   * is the start of a round: of waiting emails, of failed ones, or of one
+   * "not a CV" email. It answers whether a round started, and otherwise the
+   * sentence for HR, or null when the state on the page says it already.
+   * `nothing` says that no email of the kind asked for was there.
    */
   async function startRound(
     call: () => Promise<StartReadingAnswer>,
-  ): Promise<{ started: boolean; note: string | null }> {
+  ): Promise<{ started: boolean; note: string | null; nothing?: boolean }> {
     setStarting(true);
     setClickNote(null);
-    setTryNote(null);
+    setPopupNote(null);
     setAiStop(null);
     // A new round of asking, so an earlier stop is taken back.
     restart();
@@ -289,7 +292,7 @@ export function JobReadingStep() {
       if (answer.started) return { started: true, note: null };
       if (answer.reason === "round_running") return { started: false, note: "A round is already running." };
       if (answer.reason === "nothing_to_read") {
-        return { started: false, note: "No email is waiting to be read." };
+        return { started: false, note: "No email is waiting to be read.", nothing: true };
       }
       // `round_stopped` needs no note of its own: the state says it.
       return { started: false, note: null };
@@ -312,7 +315,20 @@ export function JobReadingStep() {
   /** HR's "Try again" in the popup: one email that had a problem, or with `null` all of them. */
   async function tryAgain(emailId: string | null): Promise<boolean> {
     const { started, note } = await startRound(() => tryJobReadingAgain(jobId, emailId));
-    if (shownRef.current) setTryNote(note);
+    if (shownRef.current) setPopupNote(note);
+    return started;
+  }
+
+  /**
+   * HR's "Read it anyway" in the popup of "Not a CV": the email is read once
+   * more, with the AI told that HR says it holds a CV. One AI call.
+   */
+  async function readAnyway(emailId: string): Promise<boolean> {
+    const { started, note, nothing } = await startRound(() => readJobEmailAnyway(jobId, emailId));
+    if (shownRef.current) {
+      // Somebody else had it read, or left it out, since the popup was opened.
+      setPopupNote(nothing ? "This email is not on the list any more." : note);
+    }
     return started;
   }
 
@@ -415,8 +431,8 @@ export function JobReadingStep() {
         aria-label="The reading of this job's emails"
         className="rounded-xl border border-brand-navy/15 bg-white p-6"
       >
-        <p className="inline-flex items-center rounded-full bg-brand-purple/10 px-2.5 py-0.5 text-xs font-medium text-brand-purple">
-          Read by AI
+        <p className="inline-flex items-center gap-1.5 rounded-full bg-brand-purple/10 px-2.5 py-0.5 text-xs font-medium text-brand-purple">
+          <AiIcon className="size-3.5" /> Read by AI
         </p>
         <p className="mt-3 text-2xl font-semibold">
           {firstRound
@@ -480,9 +496,10 @@ export function JobReadingStep() {
         <ReadingResults
           jobId={jobId}
           counts={counts}
-          canTryAgain={!starting && !unfinished}
-          tryNote={tryNote}
+          canStart={!starting && !unfinished}
+          note={popupNote}
           onTryAgain={tryAgain}
+          onReadAnyway={readAnyway}
         />
       )}
 

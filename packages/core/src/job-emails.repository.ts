@@ -207,6 +207,8 @@ export type JobEmailForReading = {
   /** The round that picked it last, or null while it waits. */
   reading_run_id: string | null;
   left_out_at: string | null;
+  /** When HR said "this is a CV" with "Read it anyway". Null when HR never did. */
+  cv_confirmed_at: string | null;
 };
 
 /** How many of a job's emails that are in stand at each reading status. */
@@ -314,12 +316,17 @@ function toLeaveOutResult(fn: string, data: unknown): LeaveOutResult {
  * Which emails a round picks. `waiting` is every email that is still to be
  * read: one that waits, and one that stopped at `fetched`, which happens
  * when its work item was lost after the fetch. Such an email is fetched
- * anew, which costs nothing. `failed` is what a "Try again" takes.
+ * anew, which costs nothing. `failed` is what a "Try again" takes, and
+ * `not_a_cv` what a "Read it anyway" takes.
  */
 const PICKED_STATUSES = {
   waiting: ["waiting", "fetched"],
   failed: ["failed"],
-} as const satisfies Record<"waiting" | "failed", readonly EmailReadingStatus[]>;
+  not_a_cv: ["not_a_cv"],
+} as const satisfies Record<string, readonly EmailReadingStatus[]>;
+
+/** The kinds of email a round can be made of. */
+export type PickedFrom = keyof typeof PICKED_STATUSES;
 
 /** The last email of a line a page already shows. */
 export type JobEmailInGroupCursor = {
@@ -588,22 +595,30 @@ export class JobEmailRepository {
    * `runId` is the round's row in `work_runs`, which must exist already. The
    * database lets a job have one unfinished round, so no second round can be
    * marking the same emails at this moment.
+   *
+   * `cvConfirmedBy` is the user who clicked "Read it anyway": the emails get
+   * HR's word that they hold a CV, in the same statement, so an email is
+   * never queued for that reading without the word. The word stays on the
+   * email for every later reading.
    */
   async markQueued(
     tenantId: string,
     jobId: string,
     runId: string,
     emailIds: string[],
-    from: "waiting" | "failed",
+    from: PickedFrom,
+    cvConfirmedBy?: string,
   ): Promise<string[]> {
     if (emailIds.length === 0) return [];
 
+    const now = new Date().toISOString();
     const { data, error } = await forTenant(this.db, tenantId)
       .update("job_emails", {
         reading_status: "queued",
         reading_run_id: runId,
         reading_error: null,
-        reading_changed_at: new Date().toISOString(),
+        reading_changed_at: now,
+        ...(cvConfirmedBy ? { cv_confirmed_at: now, cv_confirmed_by: cvConfirmedBy } : {}),
       })
       .eq("job_id", jobId)
       .in("reading_status", PICKED_STATUSES[from])
@@ -626,7 +641,10 @@ export class JobEmailRepository {
     emailId: string,
   ): Promise<JobEmailForReading | null> {
     const { data, error } = await forTenant(this.db, tenantId)
-      .select("job_emails", "id, message_id, reading_status, reading_run_id, left_out_at")
+      .select(
+        "job_emails",
+        "id, message_id, reading_status, reading_run_id, left_out_at, cv_confirmed_at",
+      )
       .eq("job_id", jobId)
       .eq("id", emailId)
       .maybeSingle();

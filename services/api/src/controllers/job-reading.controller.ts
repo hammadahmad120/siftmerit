@@ -1,6 +1,7 @@
 import type { NextFunction, Request, Response } from "express";
 import { UnauthorizedError } from "../lib/errors.js";
 import {
+  readAnywayRequestSchema,
   readingListQuerySchema,
   tryAgainRequestSchema,
   type JobReadingService,
@@ -132,6 +133,38 @@ export function createJobReadingController(jobReadingService: JobReadingService)
             req.requestId,
             jobId,
             request.emailId ?? null,
+          ),
+        );
+      } catch (error) {
+        next(error);
+      }
+    },
+
+    /**
+     * `POST /v1/jobs/:jobId/reading/read-anyway`: "Read it anyway". Starts
+     * a round of one email that the AI called "not a CV", with HR's word
+     * that it holds one. The body holds `emailId`. An email that is not a
+     * "not a CV" email of the job starts nothing. It costs one AI call. The
+     * same refusals as `start`.
+     */
+    readAnyway: async (req: Request, res: Response, next: NextFunction) => {
+      try {
+        if (!req.userId || !req.tenantId) {
+          throw new UnauthorizedError();
+        }
+
+        const jobId = routeParam(req.params.jobId);
+        const request = readAnywayRequestSchema.parse(req.body ?? {});
+        answerStart(
+          req,
+          res,
+          jobId,
+          await jobReadingService.readAnyway(
+            req.tenantId,
+            req.userId,
+            req.requestId,
+            jobId,
+            request.emailId,
           ),
         );
       } catch (error) {

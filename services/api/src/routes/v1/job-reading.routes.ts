@@ -9,6 +9,7 @@ export function createJobReadingRoutes(deps: {
     emails: RequestHandler;
     start: RequestHandler;
     tryAgain: RequestHandler;
+    readAnyway: RequestHandler;
   };
 }) {
   const router = Router();
@@ -36,6 +37,12 @@ export function createJobReadingRoutes(deps: {
     deps.requireUser,
     deps.requireTenant,
     deps.jobReadingController.tryAgain,
+  );
+  router.post(
+    "/jobs/:jobId/reading/read-anyway",
+    deps.requireUser,
+    deps.requireTenant,
+    deps.jobReadingController.readAnyway,
   );
 
   return router;
