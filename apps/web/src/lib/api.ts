@@ -618,35 +618,49 @@ export type JobReading = {
 };
 
 /**
- * Why an email could not be read, as a short fixed word.
+ * The lists of the CV reading step: the job's emails that ended one way.
  *
- *   no_text  no text in its file, such as a scanned page
- *   broken   its file could not be opened
- *   too_big  its file is over 10 MB
- *   no_file  it has no PDF and no Word file
+ *   not_a_cv        the AI read its files and none is a CV
+ *   duplicates      an older email of an applicant whose newer CV was read
+ *   could_not_read  none of its files has text, or it is gone from the mailbox
+ *   failed          it was tried three times and failed each time
  */
-export type CouldNotReadReason = "no_text" | "broken" | "too_big" | "no_file";
+export type ReadingList = "not_a_cv" | "duplicates" | "could_not_read" | "failed";
 
-/** One email of a job's "could not be read" list. */
-export type NotReadEmail = {
+/** One email of a list of the CV reading step. */
+export type ReadingEmail = {
   id: string;
   receivedAt: string;
-  reason: CouldNotReadReason;
+  /**
+   * Why, as a short fixed word. Null on "Not a CV" and "Duplicates".
+   *
+   * Could not be read: `no_text` (no text in its file, such as a scanned
+   * page), `broken` (its file could not be opened), `too_big` (its file is
+   * over 10 MB), `no_file` (it has no PDF and no Word file),
+   * `not_in_mailbox` (it is no longer in the mailbox).
+   *
+   * Had a problem: the email's failure word, such as `ai_failed`.
+   */
+  reason: string | null;
 } & EmailDetails;
 
-export type NotReadEmails = {
-  emails: NotReadEmail[];
+export type ReadingEmails = {
+  emails: ReadingEmail[];
   /** Hand it back to get the next emails. Null when these were the last. */
   nextOffset: number | null;
 };
 
 /**
- * A job's emails that are in and could not be read, oldest first, 50 a
- * call. `offset` is how many the page shows already. It only reads.
+ * One list of the CV reading step, oldest first, 50 a call. `offset` is how
+ * many the page shows already. It only reads.
  */
-export function listCouldNotRead(jobId: string, offset: number): Promise<NotReadEmails> {
-  return apiFetch<NotReadEmails>(
-    `/v1/jobs/${encodeURIComponent(jobId)}/reading/could-not-read?offset=${offset}`,
+export function listReadingEmails(
+  jobId: string,
+  list: ReadingList,
+  offset: number,
+): Promise<ReadingEmails> {
+  return apiFetch<ReadingEmails>(
+    `/v1/jobs/${encodeURIComponent(jobId)}/reading/emails?list=${list}&offset=${offset}`,
   );
 }
 
@@ -680,6 +694,22 @@ export function getJobReading(jobId: string): Promise<{ reading: JobReading }> {
 export function startJobReading(jobId: string): Promise<StartReadingAnswer> {
   return apiFetch<StartReadingAnswer>(`/v1/jobs/${encodeURIComponent(jobId)}/reading/start`, {
     method: "POST",
+  });
+}
+
+/**
+ * Starts a round of emails that had a problem: the one named, or with
+ * `null` every such email of the job, 50 at most. The same answers and
+ * refusals as `startJobReading`.
+ */
+export function tryJobReadingAgain(
+  jobId: string,
+  emailId: string | null,
+): Promise<StartReadingAnswer> {
+  return apiFetch<StartReadingAnswer>(`/v1/jobs/${encodeURIComponent(jobId)}/reading/try-again`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ emailId }),
   });
 }
 

@@ -212,8 +212,8 @@ export type JobEmailForReading = {
 /** How many of a job's emails that are in stand at each reading status. */
 export type EmailReadingCounts = Record<EmailReadingStatus, number>;
 
-/** One email of a job's "could not be read" list, as it is saved. */
-export type JobEmailNotReadRow = {
+/** One email of a list of the CV reading step ("Not a CV", "Had a problem" and the others), as it is saved. */
+export type JobEmailResultRow = {
   id: string;
   /** The mailbox's own ID of the email. */
   message_id: string;
@@ -221,7 +221,8 @@ export type JobEmailNotReadRow = {
   /** The names of its PDF and Word files, as the search listed them. */
   file_names: string[];
   received_at: string;
-  /** Why it could not be read, as a short fixed word. */
+  reading_status: EmailReadingStatus;
+  /** Why it failed or could not be read, as a short fixed word. Null for every other status. */
   reading_error: string | null;
 };
 
@@ -798,31 +799,36 @@ export class JobEmailRepository {
   }
 
   /**
-   * A slice of a job's emails that are in and could not be read, oldest
-   * first: `limit` rows from place `offset` on. It only reads. Left-out
-   * emails are not listed: HR took them out. `jobId` must have the form of
-   * an ID.
+   * A slice of a job's emails that are in and stand at one of `statuses`,
+   * oldest first: `limit` rows from place `offset` on. The lists of the CV
+   * reading step are read with it: "Not a CV", "Duplicates", "Could not be
+   * read" and "Had a problem". It only reads. Left-out emails are not
+   * listed: HR took them out. `jobId` must have the form of an ID.
    *
-   * By place and not by a cursor: the list is short, and it changes only
-   * when HR leaves one of its emails out.
+   * By place and not by a cursor: such a list is short, and it changes only
+   * when HR leaves one of its emails out or has one read again.
    */
-  async listCouldNotRead(
+  async listByReadingStatus(
     tenantId: string,
     jobId: string,
+    statuses: readonly EmailReadingStatus[],
     offset: number,
     limit: number,
-  ): Promise<JobEmailNotReadRow[]> {
+  ): Promise<JobEmailResultRow[]> {
     const { data, error } = await forTenant(this.db, tenantId)
-      .select("job_emails", "id, message_id, sender, file_names, received_at, reading_error")
+      .select(
+        "job_emails",
+        "id, message_id, sender, file_names, received_at, reading_status, reading_error",
+      )
       .eq("job_id", jobId)
-      .eq("reading_status", "could_not_read")
+      .in("reading_status", statuses)
       .is("left_out_at", null)
       .order("received_at", { ascending: true })
       .order("id", { ascending: true })
       .range(offset, offset + limit - 1);
 
-    if (error) throw toDatabaseError("job_emails list could not read", error);
-    return (data ?? []) as JobEmailNotReadRow[];
+    if (error) throw toDatabaseError("job_emails list by reading status", error);
+    return (data ?? []) as JobEmailResultRow[];
   }
 
   /**

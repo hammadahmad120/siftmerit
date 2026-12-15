@@ -4,17 +4,20 @@ import Link from "next/link";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { Banner } from "@/components/banner";
 import { useJob } from "@/components/job-frame";
-import { ReadingCouldNotRead } from "@/components/reading-could-not-read";
+import { ReadingResults } from "@/components/reading-results";
+import { StepBar } from "@/components/step-bar";
 import { StepPlaceholder } from "@/components/step-placeholder";
 import {
   ApiError,
   apiFailureMessage,
   getJobReading,
   startJobReading,
+  tryJobReadingAgain,
   type JobReading,
   type StartReadingAnswer,
 } from "@/lib/api";
 import { stepStates } from "@/lib/job-steps";
+import { BUTTON_CLASSES } from "@/lib/styles";
 import { useAskWhile } from "@/lib/use-ask-while";
 
 /** While a round runs, the page asks for the reading state this often. */
@@ -55,7 +58,7 @@ function emails(count: number): string {
   return `${count} ${count === 1 ? "email" : "emails"}`;
 }
 
-/** Why a round was stopped as a whole, in words for HR. */
+/** Why a round was stopped as a whole, in words for HR. Not for a stop for the AI service: see `aiStopOf`. */
 function whyRoundFailed(error: string | null): ReactNode {
   const settings = (
     <Link href="/settings" className="underline">
@@ -111,53 +114,41 @@ function waitingToRead(reading: JobReading): number {
 }
 
 /**
- * The counts as one line: "Read 23 of 23 · 20 candidates · 1 not a CV ·
- * 1 duplicate · 1 could not be read". An email counts as read once the
- * product is finished with it, whatever the result.
+ * How many emails the product is finished with: every result that is final.
+ * It is the sum of four of the tiles: candidates, not a CV, duplicates, and
+ * could not be read (which counts the emails gone from the mailbox too). An
+ * email that had a problem is not among them: it has no result yet.
  */
-function countsLine(reading: JobReading): string {
+function readSoFar(reading: JobReading): number {
   const { counts } = reading;
-  const read =
-    counts.candidates + counts.notACv + counts.duplicates + counts.couldNotRead + counts.notInMailbox;
-  const waiting = waitingToRead(reading);
-
-  const parts = [`Read ${read} of ${counts.in}`];
-  if (counts.candidates > 0) {
-    parts.push(`${counts.candidates} ${counts.candidates === 1 ? "candidate" : "candidates"}`);
-  }
-  if (counts.notACv > 0) parts.push(`${counts.notACv} not a CV`);
-  if (counts.duplicates > 0) {
-    parts.push(`${counts.duplicates} ${counts.duplicates === 1 ? "duplicate" : "duplicates"}`);
-  }
-  if (counts.couldNotRead > 0) parts.push(`${counts.couldNotRead} could not be read`);
-  if (counts.failed > 0) parts.push(`${counts.failed} had a problem`);
-  if (counts.notInMailbox > 0) parts.push(`${counts.notInMailbox} no longer in the mailbox`);
-  if (waiting > 0) parts.push(`${waiting} waiting`);
-  return parts.join(" · ");
+  return (
+    counts.candidates + counts.notACv + counts.duplicates + counts.couldNotRead + counts.notInMailbox
+  );
 }
 
 /**
- * Step 3 of a job, as far as it is built: the button that starts a round of
- * reading, one line that says how the reading stands, and the first tile of
- * the step's page, "Could not be read". The step's main card and its other
- * tiles come with later tasks; until then the page keeps its placeholder
- * text.
+ * Step 3 of a job: the reading of its emails.
  *
- * What a round does today: the worker fetches each email from the mailbox
- * and saves the text of its PDF and Word files. An email with no file that
- * has text is counted as "could not be read". Every other email is read by
- * AI: it becomes a candidate with a fact sheet, or is counted as "not a CV"
- * or as a duplicate. The candidates themselves are shown by a later task.
+ * The main card says how far the reading is and holds the step's button.
+ * Under it a row of tiles counts how the emails ended, and each tile opens
+ * its emails in a popup (`ReadingResults`).
  *
- * The click only asks the API to start a round, and the API answers at
- * once. The work happens in the worker, so while a round runs the page asks
- * the API for the state every few seconds. That asking always ends:
+ * What a round does: the worker fetches each email from the mailbox and
+ * saves the text of its PDF and Word files. An email with no file that has
+ * text is counted as "could not be read". Every other email is read by AI:
+ * it becomes a candidate with a fact sheet, or is counted as "not a CV" or
+ * as a duplicate. An email that fails three times "had a problem", and HR
+ * can have it tried again. The candidates themselves are shown by step 4.
+ *
+ * A click only asks the API to start a round, and the API answers at once.
+ * The work happens in the worker, so while a round runs the page asks the
+ * API for the state every few seconds. That asking always ends:
  *
  * - the round is done, or was stopped as a whole;
- * - the API says the round has stopped moving: the line says so, and
+ * - the API says the round has stopped moving: the card says so, and
  *   nothing more is asked;
  * - the page is left, the sign-in has ended, or the job is gone;
- * - ten minutes have passed: the line says to reload.
+ * - ten minutes have passed: the card says to reload.
  *
  * In a tab that is in the background nothing is asked. `useAskWhile` holds
  * these cases.
@@ -175,13 +166,19 @@ export function JobReadingStep() {
 
   const [reading, setReading] = useState<JobReading | null>(null);
   // The first call failed, or the job is gone: nothing can be started.
-  const [loadProblem, setLoadProblem] = useState<string | null>(null);
+  const [loadProblem, setLoadProblem] = useState<{ message: string; canRetry: boolean } | null>(
+    null,
+  );
+  // Counts HR's clicks on "Try again" after a first call that failed.
+  const [loadTry, setLoadTry] = useState(0);
   // A later call failed while a round runs. The asking goes on.
   const [cannotReach, setCannotReach] = useState(false);
-  // The click's own call to the API is on its way.
+  // A click's own call to the API is on its way.
   const [starting, setStarting] = useState(false);
-  // What the last click brought, when it was not a started round.
+  // What the last click on the card's button brought, when it was not a started round.
   const [clickNote, setClickNote] = useState<string | null>(null);
+  // The same for a "Try again" in the popup of "Had a problem".
+  const [tryNote, setTryNote] = useState<string | null>(null);
   // A round stopped for the AI service while this page watched it.
   const [aiStop, setAiStop] = useState<AiStop | null>(null);
   // The round this page saw running last, to notice the moment it stops.
@@ -216,11 +213,11 @@ export function JobReadingStep() {
     }
     if (loaded.kind === "signed_out") return false;
     if (loaded.kind === "missing") {
-      setLoadProblem("This job does not exist any more.");
+      setLoadProblem({ message: "This job does not exist any more.", canRetry: false });
       return false;
     }
     if (first) {
-      setLoadProblem(loaded.message);
+      setLoadProblem({ message: loaded.message, canRetry: true });
       return false;
     }
     setCannotReach(true);
@@ -229,7 +226,8 @@ export function JobReadingStep() {
 
   // Asked once when the step appears, also after a reload in the middle of
   // a round: the answer says whether a round is running, and only then does
-  // the asking below start. A locked step asks nothing.
+  // the asking below start. A locked step asks nothing. `loadTry` asks once
+  // more, after a first call that failed.
   useEffect(() => {
     if (!open) return;
     // If the page is left before the answer arrives, the answer is dropped.
@@ -242,7 +240,7 @@ export function JobReadingStep() {
     return () => {
       left = true;
     };
-  }, [jobId, open, show]);
+  }, [jobId, open, show, loadTry]);
 
   /** One later call, while a round runs. */
   const askAgain = useCallback(async (): Promise<boolean> => {
@@ -253,7 +251,7 @@ export function JobReadingStep() {
 
   const round = reading?.round ?? null;
   // Only a round that is moving is asked about. One the API calls stopped
-  // is not: the line says so, and a reload shows whether it went on.
+  // is not: the card says so, and a reload shows whether it went on.
   const running = round?.status === "running";
 
   const { gaveUp, restart } = useAskWhile({
@@ -263,16 +261,24 @@ export function JobReadingStep() {
     giveUpAfterMs: STOP_ASKING_AFTER_MS,
   });
 
-  /** HR's click on the button. The API decides whether a round starts. */
-  async function start() {
+  /**
+   * Asks the API to start a round, and puts its answer on the page. `call`
+   * is the start of a round of waiting emails or of failed ones. It answers
+   * whether a round started, and otherwise the sentence for HR, or null
+   * when the state on the page says it already.
+   */
+  async function startRound(
+    call: () => Promise<StartReadingAnswer>,
+  ): Promise<{ started: boolean; note: string | null }> {
     setStarting(true);
     setClickNote(null);
+    setTryNote(null);
     setAiStop(null);
     // A new round of asking, so an earlier stop is taken back.
     restart();
     try {
-      const answer: StartReadingAnswer = await startJobReading(jobId);
-      if (!shownRef.current) return;
+      const answer = await call();
+      if (!shownRef.current) return { started: false, note: null };
       // Started or not, the answer holds the state as it stands now.
       const answered = answer.reading.round;
       runningRoundRef.current = answered?.status === "running" ? answered.id : null;
@@ -280,76 +286,207 @@ export function JobReadingStep() {
       if (answer.started && answered?.status === "failed") setAiStop(aiStopOf(answered.error));
       setReading(answer.reading);
       setCannotReach(false);
-      if (!answer.started) {
-        if (answer.reason === "round_running") setClickNote("A round is already running.");
-        else if (answer.reason === "nothing_to_read") setClickNote("No email is waiting to be read.");
-        // `round_stopped` needs no note of its own: the state says it.
+      if (answer.started) return { started: true, note: null };
+      if (answer.reason === "round_running") return { started: false, note: "A round is already running." };
+      if (answer.reason === "nothing_to_read") {
+        return { started: false, note: "No email is waiting to be read." };
       }
+      // `round_stopped` needs no note of its own: the state says it.
+      return { started: false, note: null };
     } catch (error) {
-      if (!shownRef.current) return;
+      if (!shownRef.current) return { started: false, note: null };
       // A 401 has signed the user out already; the page guard takes over.
-      if (!(error instanceof ApiError && error.status === 401)) {
-        setClickNote(apiFailureMessage(error));
-      }
+      const signedOut = error instanceof ApiError && error.status === 401;
+      return { started: false, note: signedOut ? null : apiFailureMessage(error) };
     } finally {
       if (shownRef.current) setStarting(false);
     }
   }
 
-  // The one line of the bar.
-  let note: ReactNode = "Loading…";
-  if (loadProblem) note = loadProblem;
-  else if (reading) {
-    if (round?.status === "stopped") note = STOPPED;
-    else if (running && gaveUp) {
-      note = `${countsLine(reading)}. This page stopped checking. Reload it to see the latest.`;
-    } else if (running) {
-      note = `Reading… ${countsLine(reading)}${cannotReach ? " (the API cannot be reached, still trying)" : ""}`;
-    } else if (clickNote) note = clickNote;
-    // A stop for the AI service is told by the banner, not by this line.
-    else if (round?.status === "failed" && aiStopOf(round.error) === null) {
-      note = (
-        <>
-          {whyRoundFailed(round.error)} {countsLine(reading)}.
-        </>
-      );
-    } else if (round === null) note = `${emails(waitingToRead(reading))} waiting to be read.`;
-    else note = `${countsLine(reading)}.`;
+  /** HR's click on the card's button: the emails that wait. */
+  async function start() {
+    const { note } = await startRound(() => startJobReading(jobId));
+    if (shownRef.current) setClickNote(note);
   }
 
-  const waiting = reading ? waitingToRead(reading) : 0;
-  const next = Math.min(waiting, reading?.roundSize ?? waiting);
-  const unfinished = reading !== null && roundUnfinished(reading);
+  /** HR's "Try again" in the popup: one email that had a problem, or with `null` all of them. */
+  async function tryAgain(emailId: string | null): Promise<boolean> {
+    const { started, note } = await startRound(() => tryJobReadingAgain(jobId, emailId));
+    if (shownRef.current) setTryNote(note);
+    return started;
+  }
+
+  const heading = (
+    <>
+      <h2 className="text-lg font-semibold">
+        <span className="font-normal text-brand-light-navy">Step 3: </span>CV reading
+      </h2>
+      <p className="mt-1 mb-5 text-sm text-brand-light-navy">AI reads every CV</p>
+    </>
+  );
+
+  // A locked step shows what it will do and what unlocks it.
+  if (!open) return <StepPlaceholder step="reading" />;
+
+  if (!reading) {
+    return (
+      <>
+        {heading}
+        {loadProblem ? (
+          <p role="alert" className="text-sm text-red-700">
+            {loadProblem.message}{" "}
+            {loadProblem.canRetry ? (
+              <button
+                type="button"
+                onClick={() => {
+                  setLoadProblem(null);
+                  setLoadTry((tries) => tries + 1);
+                }}
+                className="cursor-pointer font-medium underline hover:no-underline"
+              >
+                Try again
+              </button>
+            ) : null}
+          </p>
+        ) : (
+          <p className="text-sm text-brand-light-navy">Loading…</p>
+        )}
+        <StepBar step="reading" nextOff />
+      </>
+    );
+  }
+
+  const { counts } = reading;
+  const read = readSoFar(reading);
+  const waiting = waitingToRead(reading);
+  const next = Math.min(waiting, reading.roundSize);
+  const unfinished = roundUnfinished(reading);
+  const firstRound = round === null;
+
+  // Something HR should know beside the count, when there is something. It
+  // is red when the reading itself is in trouble. A stop for the AI service
+  // is told by the banner, not here.
+  let notice: ReactNode = null;
+  let noticeIsTrouble = false;
+  if (round?.status === "stopped") {
+    notice = STOPPED;
+    noticeIsTrouble = true;
+  } else if (running && gaveUp) {
+    notice = "This page stopped checking. Reload it to see the latest.";
+  } else if (running && cannotReach) notice = "The API cannot be reached. Still trying…";
+  else if (clickNote) notice = clickNote;
+  else if (round?.status === "failed" && aiStopOf(round.error) === null) {
+    notice = whyRoundFailed(round.error);
+    noticeIsTrouble = true;
+  }
+
+  // Where the reading stands, in one sentence under the progress bar.
+  let standing: string;
+  if (running) standing = "Reading…";
+  else if (waiting > 0) {
+    standing = firstRound
+      ? "Nothing is read until you click."
+      : `${emails(waiting)} ${waiting === 1 ? "is" : "are"} still waiting.`;
+  } else if (firstRound) standing = "No email is waiting to be read.";
+  else if (counts.failed > 0) {
+    standing = `${emails(counts.failed)} had a problem. Open "Had a problem" below to try again.`;
+  } else standing = "Every email has been read.";
+
+  // The bar's one line: the count, and what "Next" waits for.
+  let barNote = `Read ${read} of ${counts.in}`;
+  if (waiting > 0) barNote += ` · ${waiting} waiting`;
+  barNote += ". Step 4, the candidates, is not built yet.";
+
+  const showButton = unfinished || waiting > 0;
 
   return (
     <>
+      {heading}
+
       {aiStop ? (
-        <div className="mb-4 max-w-3xl">
+        <div className="mb-4">
           <Banner tone={aiStop === "busy" ? "amber" : "red"} onClose={() => setAiStop(null)}>
             {AI_STOP_SENTENCES[aiStop]}
           </Banner>
         </div>
       ) : null}
-      <StepPlaceholder
-        step="reading"
-        openText="This step is open, and its first parts are built: a round fetches each email, and AI reads its CV into a candidate with a fact sheet. The candidates are shown with a later task."
-        bar={{
-          note,
-          action: {
-            // The first round has no number: HR has not seen a count yet.
-            label: round === null || waiting === 0 ? "Start reading" : `Read the next ${next}`,
-            busyLabel: "Starting…",
-            busy: starting,
-            disabled: reading === null || loadProblem !== null || waiting === 0 || unfinished,
-            onClick: () => void start(),
-          },
-        }}
+
+      <section
+        aria-label="The reading of this job's emails"
+        className="rounded-xl border border-brand-navy/15 bg-white p-6"
       >
-        {/* A tile shows once the job has had a round: before that there is no result to count. */}
-        {reading && round !== null ? (
-          <ReadingCouldNotRead jobId={jobId} count={reading.counts.couldNotRead} />
-        ) : null}
-      </StepPlaceholder>
+        <p className="inline-flex items-center rounded-full bg-brand-purple/10 px-2.5 py-0.5 text-xs font-medium text-brand-purple">
+          Read by AI
+        </p>
+        <p className="mt-3 text-2xl font-semibold">
+          {firstRound
+            ? `${emails(waiting)} ${waiting === 1 ? "is" : "are"} waiting to be read`
+            : `Read ${read} of ${counts.in}`}
+        </p>
+
+        {firstRound ? null : (
+          <div
+            role="progressbar"
+            aria-label="Emails read"
+            aria-valuemin={0}
+            aria-valuemax={counts.in}
+            aria-valuenow={read}
+            className="mt-3 h-2 overflow-hidden rounded-full bg-brand-navy/10"
+          >
+            <div
+              // Purple while the AI is at work, navy when it rests.
+              className={`h-full rounded-full transition-[width] duration-500 ${running ? "bg-brand-purple" : "bg-brand-navy"}`}
+              style={{ width: `${counts.in > 0 ? Math.round((read / counts.in) * 100) : 0}%` }}
+            />
+          </div>
+        )}
+
+        <div className="mt-4 flex flex-wrap items-end justify-between gap-x-6 gap-y-3">
+          {/* `role="status"` makes a screen reader read the lines when they change. */}
+          <div role="status" className="min-w-0 text-sm">
+            {notice ? (
+              <p className={`font-medium ${noticeIsTrouble ? "text-red-700" : ""}`}>{notice}</p>
+            ) : null}
+            <p className={notice ? "mt-1" : undefined}>{standing}</p>
+            {counts.in > reading.roundSize && waiting > 0 ? (
+              <p className="mt-1 text-brand-light-navy">
+                CVs are read {reading.roundSize} at a time.
+                {firstRound ? null : " Nothing more is read until you click."}
+              </p>
+            ) : null}
+          </div>
+
+          {showButton ? (
+            <button
+              type="button"
+              onClick={() => void start()}
+              disabled={starting || unfinished || waiting === 0}
+              className={`shrink-0 px-4 py-2 ${BUTTON_CLASSES}`}
+            >
+              {starting
+                ? "Starting…"
+                : unfinished
+                  ? "Reading…"
+                  : firstRound
+                    ? "Start reading"
+                    : `Read the next ${next}`}
+            </button>
+          ) : null}
+        </div>
+      </section>
+
+      {/* The tiles show once the job has had a round: before that there is no result to count. */}
+      {firstRound ? null : (
+        <ReadingResults
+          jobId={jobId}
+          counts={counts}
+          canTryAgain={!starting && !unfinished}
+          tryNote={tryNote}
+          onTryAgain={tryAgain}
+        />
+      )}
+
+      <StepBar step="reading" note={barNote} nextOff />
     </>
   );
 }

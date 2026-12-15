@@ -642,8 +642,8 @@ function RowProblem({ at, actions }: { at: string; actions: Actions }) {
  * more. All names show when the mouse rests on it. With no file it keeps its
  * place empty, so the parts after it stay in line.
  *
- * Also used by the "could not be read" list of the CV reading step, so an
- * email looks the same there.
+ * Also used by the lists of the CV reading step, so an email looks the
+ * same there.
  */
 export function FileNames({ names, className = "" }: { names: string[]; className?: string }) {
   if (names.length === 0) return <span className={className} />;
@@ -670,7 +670,7 @@ export function FileNames({ names, className = "" }: { names: string[]; classNam
  * received, and the link that opens it in Gmail. A phone gets the day alone
  * and the link as a sign.
  *
- * Also used by the "could not be read" list of the CV reading step.
+ * Also used by the lists of the CV reading step.
  */
 export function RowEnd(props: { isNew: boolean; time: string; link: string | null }) {
   return (

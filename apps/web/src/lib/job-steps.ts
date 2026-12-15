@@ -90,14 +90,12 @@ export function stepJobIsAt(job: JobProgress): StepKey {
 }
 
 /**
- * The step a job opens on, from the job list or from its own address. It is
- * the step the job is at, with one exception: CV reading is not built yet,
- * so a job that is ready for it opens on Applications, where there is
- * something to do. The task that builds CV reading removes the exception.
+ * The step a job opens on, from the job list or from its own address: the
+ * step the job is at. A job with a listed email that is in opens on CV
+ * reading.
  */
 export function stepJobOpensOn(job: JobProgress): StepKey {
-  const at = stepJobIsAt(job);
-  return at === "reading" ? "applications" : at;
+  return stepJobIsAt(job);
 }
 
 /** Where every step stands for a job: the ones before the job's step are done, the ones after it locked. */

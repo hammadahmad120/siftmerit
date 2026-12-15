@@ -1,7 +1,7 @@
 import type { NextFunction, Request, Response } from "express";
 import { UnauthorizedError } from "../lib/errors.js";
 import {
-  couldNotReadQuerySchema,
+  readingListQuerySchema,
   tryAgainRequestSchema,
   type JobReadingService,
   type StartReadingAnswer,
@@ -16,9 +16,8 @@ import { routeParam } from "./jobs.controller.js";
  * that run before. The company is never read from the request.
  *
  * The answers hold counts and a round's state, never an email's subject or
- * text. One address, the "could not be read" list, answers with senders and
- * file names, as the job's email list does. Log lines hold IDs and counts
- * only.
+ * text. One address, the lists of the step, answers with senders and file
+ * names, as the job's email list does. Log lines hold IDs and counts only.
  */
 export function createJobReadingController(jobReadingService: JobReadingService) {
   /**
@@ -60,26 +59,29 @@ export function createJobReadingController(jobReadingService: JobReadingService)
     },
 
     /**
-     * `GET /v1/jobs/:jobId/reading/could-not-read`: the job's emails that are
-     * in and could not be read, oldest first, 50 a call, each with its
-     * sender, its files' names, when it was received, a link that opens it
-     * in Gmail and the reason as a short word. `?offset=50` gives the next
-     * ones; the answer's `nextOffset` says whether there are any. It only
-     * reads. A job that is not the company's: 404.
+     * `GET /v1/jobs/:jobId/reading/emails?list=...`: one list of the step,
+     * the job's emails that are in and ended that way: `not_a_cv`,
+     * `duplicates`, `could_not_read` or `failed`. Oldest first, 50 a call,
+     * each with its sender, its files' names, when it was received, a link
+     * that opens it in Gmail and, where the list has one, the reason as a
+     * short word. `&offset=50` gives the next ones; the answer's
+     * `nextOffset` says whether there are any. It only reads. Another word
+     * for `list`: 400. A job that is not the company's: 404.
      */
-    couldNotRead: async (req: Request, res: Response, next: NextFunction) => {
+    emails: async (req: Request, res: Response, next: NextFunction) => {
       try {
         if (!req.tenantId) {
           throw new UnauthorizedError();
         }
 
-        const { offset } = couldNotReadQuerySchema.parse(req.query);
-        const list = await jobReadingService.listCouldNotRead(
+        const { list, offset } = readingListQuerySchema.parse(req.query);
+        const emails = await jobReadingService.listEmails(
           req.tenantId,
           routeParam(req.params.jobId),
+          list,
           offset,
         );
-        res.json(list);
+        res.json(emails);
       } catch (error) {
         next(error);
       }

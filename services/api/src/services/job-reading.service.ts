@@ -9,8 +9,9 @@ import {
   WorkRunAlreadyActiveError,
   type CvReadingQueue,
   type EmailReadingCounts,
+  type EmailReadingStatus,
   type JobEmailCouldNotRead,
-  type JobEmailNotReadRow,
+  type JobEmailResultRow,
   type JobEmailRepository,
   type JobRepository,
   type JobRow,
@@ -90,15 +91,33 @@ export type JobReadingView = {
   roundSize: number;
 };
 
-/** How many emails of the "could not be read" list one call gives. */
-export const COULD_NOT_READ_PAGE_SIZE = 50;
+/** How many emails of a list of the step one call gives. */
+export const READING_LIST_PAGE_SIZE = 50;
 
 /**
- * Which slice of the "could not be read" list a caller asks for: `offset`
- * is how many emails the page shows already. It comes from the address, as
- * text.
+ * The lists of the CV reading step, by the word a caller asks for one with.
+ * Each is the job's emails that stand at these reading statuses.
+ *
+ *   not_a_cv        the AI read its files and none is a CV
+ *   duplicates      an older email of an applicant whose newer CV was read
+ *   could_not_read  none of its files has text, or it is gone from the mailbox
+ *   failed          it was tried three times and failed each time
  */
-export const couldNotReadQuerySchema = z.object({
+const READING_LISTS = {
+  not_a_cv: ["not_a_cv"],
+  duplicates: ["duplicate"],
+  could_not_read: ["could_not_read", "not_in_mailbox"],
+  failed: ["failed"],
+} as const satisfies Record<string, readonly EmailReadingStatus[]>;
+
+export type ReadingList = keyof typeof READING_LISTS;
+
+/**
+ * Which list a caller asks for, and which slice of it: `offset` is how many
+ * emails the page shows already. Both come from the address, as text.
+ */
+export const readingListQuerySchema = z.object({
+  list: z.enum(["not_a_cv", "duplicates", "could_not_read", "failed"]),
   offset: z.coerce.number().int().min(0).max(100_000).default(0),
 });
 
@@ -109,34 +128,47 @@ const COULD_NOT_READ_REASONS: readonly JobEmailCouldNotRead[] = [
   "no_file",
 ];
 
-/** One email that could not be read, as the list shows it. */
-export type NotReadEmailView = {
+/** One email of a list, as the popup shows it. */
+export type ReadingEmailView = {
   id: string;
   receivedAt: string;
   /**
-   * Why, as a short fixed word; the page has the sentence for it.
+   * Why, as a short fixed word; the page has the words for HR. Null on the
+   * lists that need none, "Not a CV" and "Duplicates".
    *
-   *   no_text  no text in its file, such as a scanned page
-   *   broken   its file could not be opened
-   *   too_big  its file is over the mail reader's size limit
-   *   no_file  it has no PDF and no Word file
+   * Could not be read:
+   *   no_text         no text in its file, such as a scanned page
+   *   broken          its file could not be opened
+   *   too_big         its file is over the mail reader's size limit
+   *   no_file         it has no PDF and no Word file
+   *   not_in_mailbox  it is no longer in the mailbox
+   *
+   * Had a problem: the email's own failure word, such as `ai_failed`.
    */
-  reason: JobEmailCouldNotRead;
+  reason: string | null;
 } & EmailDetailsView;
 
-export type NotReadEmailsView = {
-  emails: NotReadEmailView[];
+export type ReadingEmailsView = {
+  emails: ReadingEmailView[];
   /** Hand it back as `offset` to get the next emails. Null when these were the last. */
   nextOffset: number | null;
 };
 
-function toNotReadView(mailboxAddress: string | null, row: JobEmailNotReadRow): NotReadEmailView {
-  const reason = COULD_NOT_READ_REASONS.find((word) => word === row.reading_error);
+function reasonOf(row: JobEmailResultRow): string | null {
+  if (row.reading_status === "not_in_mailbox") return "not_in_mailbox";
+  if (row.reading_status === "could_not_read") {
+    // A word this code does not know is shown as the most general reason.
+    return COULD_NOT_READ_REASONS.find((word) => word === row.reading_error) ?? "broken";
+  }
+  if (row.reading_status === "failed") return row.reading_error ?? "work_failed";
+  return null;
+}
+
+function toReadingEmailView(mailboxAddress: string | null, row: JobEmailResultRow): ReadingEmailView {
   return {
     id: row.id,
     receivedAt: row.received_at,
-    // A word this code does not know is shown as the most general reason.
-    reason: reason ?? "broken",
+    reason: reasonOf(row),
     ...toEmailDetails(mailboxAddress, {
       sender: row.sender,
       messageId: row.message_id,
@@ -242,32 +274,34 @@ export class JobReadingService {
   }
 
   /**
-   * The job's emails that are in and could not be read, oldest first, 50 a
-   * call. HR opens each in the mailbox; nothing here can be changed or
-   * started. A job that is not the company's: not found.
+   * One list of the CV reading step: the job's emails that are in and ended
+   * that way, oldest first, 50 a call. It only reads. A job that is not the
+   * company's: not found.
    *
    * One email more than a page is asked for, to know whether more follow.
    */
-  async listCouldNotRead(
+  async listEmails(
     tenantId: string,
     jobId: string,
+    list: ReadingList,
     offset: number,
-  ): Promise<NotReadEmailsView> {
+  ): Promise<ReadingEmailsView> {
     if (!z.uuid().safeParse(jobId).success) throw jobNotFound();
 
     const job = await this.jobs.findById(tenantId, jobId);
     if (!job) throw jobNotFound();
 
-    const rows = await this.jobEmails.listCouldNotRead(
+    const rows = await this.jobEmails.listByReadingStatus(
       tenantId,
       job.id,
+      READING_LISTS[list],
       offset,
-      COULD_NOT_READ_PAGE_SIZE + 1,
+      READING_LIST_PAGE_SIZE + 1,
     );
-    const shown = rows.slice(0, COULD_NOT_READ_PAGE_SIZE);
+    const shown = rows.slice(0, READING_LIST_PAGE_SIZE);
     return {
-      emails: shown.map((row) => toNotReadView(job.mailbox_address, row)),
-      nextOffset: rows.length > COULD_NOT_READ_PAGE_SIZE ? offset + shown.length : null,
+      emails: shown.map((row) => toReadingEmailView(job.mailbox_address, row)),
+      nextOffset: rows.length > READING_LIST_PAGE_SIZE ? offset + shown.length : null,
     };
   }
 
