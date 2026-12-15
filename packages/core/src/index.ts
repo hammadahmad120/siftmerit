@@ -14,6 +14,8 @@ export { forTenant } from "./tenant-db.js";
 export type { TenantFunction, TenantTable } from "./tenant-db.js";
 export { AiCallRepository } from "./ai-calls.repository.js";
 export type { AiCallErrorCode, AiCallResult, AiCallRow, NewAiCall } from "./ai-calls.repository.js";
+export { AI_PAUSE_DEFAULT_MS, createAiPause } from "./ai/ai-pause.js";
+export type { AiPause } from "./ai/ai-pause.js";
 export { AiCallError, createAiCaller } from "./ai/call.js";
 export type { AiCaller, AiCallInput } from "./ai/call.js";
 export type { OutsideText } from "./ai/data-block.js";
@@ -188,6 +190,7 @@ export type {
   WorkRunStatus,
 } from "./work-runs.repository.js";
 export {
+  AI_WAITS_MAX,
   createCvReadingWorker,
   createMailSearchWorker,
   createQueueTroubleLogger,
@@ -208,6 +211,7 @@ export {
   mailSearchWorkItemSchema,
   NoMoreTriesError,
   putAside,
+  putAsideForAi,
   PutAsideError,
   QueueUnavailableError,
   REQUIREMENTS_AT_A_TIME,

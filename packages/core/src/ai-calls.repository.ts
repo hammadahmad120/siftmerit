@@ -25,6 +25,13 @@ export type AiCallErrorCode =
   | "timeout"
   /** The provider said "slow down" (HTTP 429). */
   | "rate_limited"
+  /** The provider refused the call because our account has no credit left, or a spending limit is reached (also HTTP 429). */
+  | "no_credit"
+  /**
+   * No call was made: the AI calls are paused after a "slow down". It is
+   * never written to the cost log, because there was no call.
+   */
+  | "paused"
   /** The provider refused our key, or the key may not use this model. */
   | "bad_key"
   /** Any other trouble on the way: the network, or an error at the provider. */

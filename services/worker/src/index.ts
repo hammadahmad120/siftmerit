@@ -2,6 +2,7 @@ import {
   CandidateRepository,
   closeReadingRoundIfDone,
   createAiCaller,
+  createAiPause,
   createCompanyMailboxes,
   createCvReadingWorker,
   createLogger,
@@ -133,9 +134,16 @@ function start() {
 
   const jobs = new JobRepository(db);
 
+  // The pause of the AI calls: a note in Redis that every worker program
+  // reads before an AI call and writes when the AI service says "slow down".
+  const aiPause = createAiPause({
+    redisUrl: env.REDIS_URL,
+    onTrouble: createQueueTroubleLogger(logger),
+  });
+
   // The one AI caller of this program: every AI call the worker makes goes
   // through it, so each is checked and written to the cost log.
-  const ai = createAiCaller({ db, env, logger });
+  const ai = createAiCaller({ db, env, logger, pause: aiPause });
 
   // What a requirements draft needs: the AI caller, the job it reads and the
   // list it saves.
@@ -181,8 +189,8 @@ function start() {
   // The worker listens to its queues. This is what keeps the program running:
   // it waits for the next work item for as long as it lives. Each queue has
   // its own listener, so a slow queue never holds up another.
-  const requirementsListener = createRequirementsWorker(env.REDIS_URL, (item) =>
-    runRequirementsWorkItem(item, { logger, workRuns, draft }),
+  const requirementsListener = createRequirementsWorker(env.REDIS_URL, (item, token) =>
+    runRequirementsWorkItem(item, token, { logger, workRuns, draft }),
   );
   const mailSearchListener = createMailSearchWorker(env.REDIS_URL, (item, token) =>
     runMailSearchWorkItem(item, token, { logger, workRuns, queue: mailSearchQueue, search, speed }),
@@ -261,6 +269,7 @@ function start() {
       // still queue its next page.
       .then(() => mailSearchQueue.close())
       .then(() => speed.close())
+      .then(() => aiPause.close())
       .then(() => {
         logger.info("Worker stopped");
         process.exit(0);

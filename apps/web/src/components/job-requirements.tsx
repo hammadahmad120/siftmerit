@@ -104,6 +104,7 @@ const FAILURE_SENTENCES: Record<string, string> = {
   no_requirements: "No requirements could be found in the job description.",
   bad_draft: "The draft could not be used. Try again.",
   ai_setup: "The AI service is not set up. Please tell support.",
+  ai_no_credit: "The AI service is not available right now. Please try again later.",
   job_not_draft: "This job's requirements are already confirmed.",
   queue_unavailable: "The work queue could not be reached. Try again in a moment.",
 };

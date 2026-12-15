@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { Banner } from "@/components/banner";
 import { useJob } from "@/components/job-frame";
 import { ReadingCouldNotRead } from "@/components/reading-could-not-read";
 import { StepPlaceholder } from "@/components/step-placeholder";
@@ -75,6 +76,25 @@ function whyRoundFailed(error: string | null): ReactNode {
   return "The reading stopped because something went wrong on our side.";
 }
 
+/**
+ * A round that stopped for the AI service: `busy` when the service said
+ * "slow down" again and again, `unavailable` when it cannot be used at all
+ * (our key or our credit, which HR cannot repair and is not told). Null for
+ * every other reason.
+ */
+type AiStop = "busy" | "unavailable";
+
+function aiStopOf(error: string | null): AiStop | null {
+  if (error === "ai_busy") return "busy";
+  if (error === "ai_setup" || error === "ai_no_credit") return "unavailable";
+  return null;
+}
+
+const AI_STOP_SENTENCES: Record<AiStop, string> = {
+  busy: "Reading paused: the AI service is busy. Start again in a few minutes.",
+  unavailable: "Reading stopped: the AI service is not available right now. Please try again later.",
+};
+
 /** Whether the job's newest round is not over: it runs, or it has stopped moving. */
 function roundUnfinished(reading: JobReading): boolean {
   return reading.round?.status === "running" || reading.round?.status === "stopped";
@@ -141,6 +161,12 @@ function countsLine(reading: JobReading): string {
  *
  * In a tab that is in the background nothing is asked. `useAskWhile` holds
  * these cases.
+ *
+ * A round that stops for the AI service is told by a banner at the top of
+ * the step. It shows when the stop arrives on this page, and stays until HR
+ * closes it or starts reading again. A page opened later shows no banner
+ * and no line about it: nobody knows then whether the service is still in
+ * trouble, and the next click finds out.
  */
 export function JobReadingStep() {
   const { job } = useJob();
@@ -156,6 +182,10 @@ export function JobReadingStep() {
   const [starting, setStarting] = useState(false);
   // What the last click brought, when it was not a started round.
   const [clickNote, setClickNote] = useState<string | null>(null);
+  // A round stopped for the AI service while this page watched it.
+  const [aiStop, setAiStop] = useState<AiStop | null>(null);
+  // The round this page saw running last, to notice the moment it stops.
+  const runningRoundRef = useRef<string | null>(null);
 
   // Whether the page is still shown. An answer that arrives after the page
   // was left changes nothing.
@@ -173,6 +203,13 @@ export function JobReadingStep() {
    */
   const show = useCallback((loaded: Loaded, first: boolean): boolean => {
     if (loaded.kind === "ok") {
+      const round = loaded.reading.round;
+      // The round this page saw running has stopped for the AI service.
+      if (round && round.id === runningRoundRef.current && round.status === "failed") {
+        const stop = aiStopOf(round.error);
+        if (stop) setAiStop(stop);
+      }
+      runningRoundRef.current = round?.status === "running" ? round.id : null;
       setReading(loaded.reading);
       setCannotReach(false);
       return true;
@@ -230,12 +267,17 @@ export function JobReadingStep() {
   async function start() {
     setStarting(true);
     setClickNote(null);
+    setAiStop(null);
     // A new round of asking, so an earlier stop is taken back.
     restart();
     try {
       const answer: StartReadingAnswer = await startJobReading(jobId);
       if (!shownRef.current) return;
       // Started or not, the answer holds the state as it stands now.
+      const answered = answer.reading.round;
+      runningRoundRef.current = answered?.status === "running" ? answered.id : null;
+      // Rare: the round this click started has stopped before the answer came.
+      if (answer.started && answered?.status === "failed") setAiStop(aiStopOf(answered.error));
       setReading(answer.reading);
       setCannotReach(false);
       if (!answer.started) {
@@ -264,7 +306,8 @@ export function JobReadingStep() {
     } else if (running) {
       note = `Reading… ${countsLine(reading)}${cannotReach ? " (the API cannot be reached, still trying)" : ""}`;
     } else if (clickNote) note = clickNote;
-    else if (round?.status === "failed") {
+    // A stop for the AI service is told by the banner, not by this line.
+    else if (round?.status === "failed" && aiStopOf(round.error) === null) {
       note = (
         <>
           {whyRoundFailed(round.error)} {countsLine(reading)}.
@@ -279,25 +322,34 @@ export function JobReadingStep() {
   const unfinished = reading !== null && roundUnfinished(reading);
 
   return (
-    <StepPlaceholder
-      step="reading"
-      openText="This step is open, and its first parts are built: a round fetches each email, and AI reads its CV into a candidate with a fact sheet. The candidates are shown with a later task."
-      bar={{
-        note,
-        action: {
-          // The first round has no number: HR has not seen a count yet.
-          label: round === null || waiting === 0 ? "Start reading" : `Read the next ${next}`,
-          busyLabel: "Starting…",
-          busy: starting,
-          disabled: reading === null || loadProblem !== null || waiting === 0 || unfinished,
-          onClick: () => void start(),
-        },
-      }}
-    >
-      {/* A tile shows once the job has had a round: before that there is no result to count. */}
-      {reading && round !== null ? (
-        <ReadingCouldNotRead jobId={jobId} count={reading.counts.couldNotRead} />
+    <>
+      {aiStop ? (
+        <div className="mb-4 max-w-3xl">
+          <Banner tone={aiStop === "busy" ? "amber" : "red"} onClose={() => setAiStop(null)}>
+            {AI_STOP_SENTENCES[aiStop]}
+          </Banner>
+        </div>
       ) : null}
-    </StepPlaceholder>
+      <StepPlaceholder
+        step="reading"
+        openText="This step is open, and its first parts are built: a round fetches each email, and AI reads its CV into a candidate with a fact sheet. The candidates are shown with a later task."
+        bar={{
+          note,
+          action: {
+            // The first round has no number: HR has not seen a count yet.
+            label: round === null || waiting === 0 ? "Start reading" : `Read the next ${next}`,
+            busyLabel: "Starting…",
+            busy: starting,
+            disabled: reading === null || loadProblem !== null || waiting === 0 || unfinished,
+            onClick: () => void start(),
+          },
+        }}
+      >
+        {/* A tile shows once the job has had a round: before that there is no result to count. */}
+        {reading && round !== null ? (
+          <ReadingCouldNotRead jobId={jobId} count={reading.counts.couldNotRead} />
+        ) : null}
+      </StepPlaceholder>
+    </>
   );
 }

@@ -1,4 +1,6 @@
 import {
+  AI_PAUSE_DEFAULT_MS,
+  AI_WAITS_MAX,
   AiCallError,
   closeReadingRoundIfDone,
   CV_READING_QUEUE_NAME,
@@ -9,8 +11,10 @@ import {
   mailUnitsForEmail,
   NoMoreTriesError,
   putAside,
+  putAsideForAi,
   PutAsideError,
   readJobEmailCv,
+  stopReadingRound,
   type CvReadingDeps,
   type EmailReadingError,
   type JobEmailRepository,
@@ -35,7 +39,9 @@ import {
  * in a form we do not know. The next try would get the same answer.
  *
  * A mailbox that cannot be read at all never arrives here: `fetchJobEmail`
- * stops the whole round for it and returns normally.
+ * stops the whole round for it and returns normally. Nor does trouble with
+ * the AI service as a whole (the pause, our key, our credit): the handler
+ * deals with it before it asks for a plan.
  */
 function planFor(error: unknown): { tryAgain: boolean; word: EmailReadingError } {
   if (error instanceof AiCallError) {
@@ -94,6 +100,16 @@ export type CvReadingHandlerDeps = CvReadingDeps &
  * - The mailbox's allowance for this minute is used up: the item is put
  *   aside for some seconds and comes back. That is not a try, and nothing
  *   of the email changes.
+ * - The AI calls are paused, because the AI service said "slow down" to
+ *   this call or to another one: the item is put aside until the pause is
+ *   over. That is not a try either. An item that meets the pause after it
+ *   was put aside `AI_WAITS_MAX` times stops the round as a whole.
+ * - The AI service refuses our key, or our account has no credit: the round
+ *   is stopped as a whole at once, because waiting repairs neither.
+ *
+ * A round that stops for the AI service fails no email. Its queued emails
+ * wait again. An email whose text is saved stays fetched; the next round
+ * picks it with the waiting ones and fetches it anew, which costs no money.
  *
  * The speed guard is asked at the last moment before the mailbox is, so an
  * email that needs no call (HR left it out) takes nothing from the
@@ -126,7 +142,7 @@ export async function runCvReadingWorkItem(
   if (!parsed.success) {
     throw new NoMoreTriesError("The CV reading work item does not have the expected shape");
   }
-  const { workRunId, tenantId, jobId, emailId, requestId } = parsed.data;
+  const { workRunId, tenantId, jobId, emailId, requestId, aiWaits = 0 } = parsed.data;
 
   // Every line about this item carries the item's own ID, its round's ID,
   // the ID of the API request that started the round, the company, the job
@@ -263,6 +279,43 @@ export async function runCvReadingWorkItem(
   } catch (error) {
     // Put aside: not a failure and not a try. The queue brings the item back.
     if (error instanceof PutAsideError) throw error;
+
+    // Trouble with the AI service as a whole is not this email's fault, so
+    // the email is not failed and no try is used.
+    if (error instanceof AiCallError) {
+      if (error.code === "paused" || error.code === "rate_limited") {
+        if (aiWaits < AI_WAITS_MAX) {
+          const waitMs = error.waitMs ?? AI_PAUSE_DEFAULT_MS;
+          log.info("work item put aside: the AI calls are paused", {
+            queue,
+            attempt,
+            waitMs,
+            aiWaits: aiWaits + 1,
+          });
+          await putAsideForAi(queued, token, waitMs);
+        }
+        const returned = await stopReadingRound(reading, tenantId, workRunId, "ai_busy");
+        log.warn("work item ended and stopped its round: the AI service stayed busy", {
+          queue,
+          attempt,
+          aiWaits,
+          returned,
+        });
+        return;
+      }
+      if (error.code === "bad_key" || error.code === "no_credit") {
+        const reason = error.code === "bad_key" ? "ai_setup" : "ai_no_credit";
+        const returned = await stopReadingRound(reading, tenantId, workRunId, reason);
+        // An error line: this is ours to repair, and nothing else tells us.
+        log.error("work item ended and stopped its round: the AI service cannot be used", {
+          queue,
+          attempt,
+          runError: reason,
+          returned,
+        });
+        return;
+      }
+    }
 
     const plan = planFor(error);
     const final = !plan.tryAgain || attempt >= allowed;

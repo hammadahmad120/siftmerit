@@ -9,9 +9,12 @@
 //   - every call is written to the cost log, also one that failed
 //   - log lines hold IDs and numbers only, never the text
 //
-// Not here yet, on purpose: trying again when the provider says "slow down"
-// together with the limit on calls side by side (task 30). Until then a call
-// is tried once, and a second try is the work item's own retry.
+//   - after a "slow down" from the provider no call goes out until the
+//     wait it named is over (the pause, `ai-pause.ts`)
+//
+// A call is tried once. The wrapper never waits and tries again itself: a
+// second try is the work item's own, and an item that met the pause is put
+// aside by its handler until the pause is over.
 
 import { createOpenAI, type OpenAILanguageModelResponsesOptions } from "@ai-sdk/openai";
 import type { SupabaseClient } from "@supabase/supabase-js";
@@ -19,6 +22,7 @@ import { APICallError, generateText, NoObjectGeneratedError, Output, type Langua
 import type { z } from "zod";
 import { AiCallRepository, type AiCallErrorCode, type AiCallResult } from "../ai-calls.repository.js";
 import type { Logger } from "../logger.js";
+import { aiPauseMsFrom, type AiPause } from "./ai-pause.js";
 import { buildDataBlocks, type OutsideText } from "./data-block.js";
 import { costUsd, MODEL_PRICES, NO_TOKENS, type TokenCounts } from "./prices.js";
 import { aiChoiceFor, type AiEnv, type AiPurpose } from "./settings.js";
@@ -65,12 +69,16 @@ export type AiCallInput<Answer> = {
  * fixed word that is also in the cost log. The message is our own wording and
  * holds no text from the call. `cause` is the library's error, for a
  * developer's eyes only: it can repeat what we sent, so it is never logged.
+ *
+ * `waitMs` is set for the two codes of the pause, `rate_limited` and
+ * `paused`: how long no AI call should be made.
  */
 export class AiCallError extends Error {
   constructor(
     public readonly result: Exclude<AiCallResult, "ok">,
     public readonly code: AiCallErrorCode,
     cause?: unknown,
+    public readonly waitMs?: number,
   ) {
     super(`The AI call ended with "${code}"`, { cause });
     this.name = "AiCallError";
@@ -89,6 +97,33 @@ function tokensOf(usage: LanguageModelUsage | undefined): TokenCounts {
   };
 }
 
+/**
+ * The words the provider puts into a 429 answer when waiting does not help:
+ * the account has no credit left, or a spending limit is reached. It uses
+ * the same number as for "slow down" and tells them apart in the body, as
+ * the type or the code of the error.
+ */
+const NO_CREDIT_WORDS = new Set([
+  "insufficient_quota",
+  "credit_balance_exhausted",
+  "organization_spend_limit_exceeded",
+  "project_spend_limit_exceeded",
+  "api_key_spend_limit_exceeded",
+  "organization_usage_limit_exceeded",
+]);
+
+/** Whether a 429 answer says "no credit" and not "slow down". */
+function saysNoCredit(responseBody: string | undefined): boolean {
+  try {
+    const body = JSON.parse(responseBody ?? "") as { error?: { type?: unknown; code?: unknown } };
+    const words = [body.error?.type, body.error?.code];
+    return words.some((word) => typeof word === "string" && NO_CREDIT_WORDS.has(word));
+  } catch {
+    // Not the form we know: taken for "slow down", which waits and asks again.
+    return false;
+  }
+}
+
 /** Turns whatever the library threw into our own error and the tokens that were used. */
 function readFailure(error: unknown): { failure: AiCallError; tokens: TokenCounts } {
   // An answer came back, and it is not the form we asked for.
@@ -100,20 +135,35 @@ function readFailure(error: unknown): { failure: AiCallError; tokens: TokenCount
   }
 
   let code: AiCallErrorCode = "provider_error";
+  let waitMs: number | undefined;
   if (error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError")) {
     code = "timeout";
   } else if (APICallError.isInstance(error)) {
-    if (error.statusCode === 429) code = "rate_limited";
+    if (error.statusCode === 429) {
+      if (saysNoCredit(error.responseBody)) code = "no_credit";
+      else {
+        code = "rate_limited";
+        waitMs = aiPauseMsFrom(error.responseHeaders);
+      }
+    }
     if (error.statusCode === 401 || error.statusCode === 403) code = "bad_key";
   }
-  return { failure: new AiCallError("failed", code, error), tokens: NO_TOKENS };
+  return { failure: new AiCallError("failed", code, error, waitMs), tokens: NO_TOKENS };
 }
 
 /**
- * Builds the caller. The API and the worker each build one at start and hand
- * it to whatever makes AI calls.
+ * Builds the caller. A program that makes AI calls builds one at start and
+ * hands it to whatever makes them.
+ *
+ * `pause` is the keeper of the pause after a "slow down". The worker hands
+ * one in. A development command leaves it out and calls without the pause.
  */
-export function createAiCaller(deps: { db: SupabaseClient; env: AiEnv; logger: Logger }) {
+export function createAiCaller(deps: {
+  db: SupabaseClient;
+  env: AiEnv;
+  logger: Logger;
+  pause?: AiPause;
+}) {
   const openai = createOpenAI({ apiKey: deps.env.OPENAI_API_KEY });
   const costLog = new AiCallRepository(deps.db);
 
@@ -123,6 +173,23 @@ export function createAiCaller(deps: { db: SupabaseClient; env: AiEnv; logger: L
    */
   async function call<Answer>(input: AiCallInput<Answer>): Promise<Answer> {
     const { model, thinking } = aiChoiceFor(deps.env, input.purpose);
+
+    // While the AI calls are paused, no call is made: it would be refused,
+    // and a refused call can count against the limit. There was no call, so
+    // nothing goes into the cost log. When Redis cannot be asked, the call
+    // goes on as if there were no pause.
+    const pauseLeftMs = deps.pause ? await deps.pause.leftMs().catch(() => 0) : 0;
+    if (pauseLeftMs > 0) {
+      deps.logger.info("ai call not made: the AI calls are paused", {
+        traceId: input.traceId,
+        tenantId: input.tenantId,
+        jobId: input.jobId ?? null,
+        purpose: input.purpose,
+        waitMs: pauseLeftMs,
+      });
+      throw new AiCallError("failed", "paused", undefined, pauseLeftMs);
+    }
+
     const blocks = buildDataBlocks(input.data);
     const startedAt = Date.now();
 
@@ -160,6 +227,13 @@ export function createAiCaller(deps: { db: SupabaseClient; env: AiEnv; logger: L
       else answer = checked;
     } catch (error) {
       ({ failure, tokens } = readFailure(error));
+    }
+
+    // "Slow down" holds for every call under our key, so the pause starts
+    // for all of them. If the note cannot be written, this call's own caller
+    // still waits; the others find out by a refused call of their own.
+    if (failure?.code === "rate_limited" && failure.waitMs !== undefined && deps.pause) {
+      await deps.pause.start(failure.waitMs).catch(() => undefined);
     }
 
     const facts = {

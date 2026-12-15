@@ -39,6 +39,10 @@ export type WorkRunError =
   | "bad_draft"
   /** The AI service refused our key. A fault in our own setup. */
   | "ai_setup"
+  /** Our account at the AI service has no credit left, or a spending limit is reached. Ours to repair. */
+  | "ai_no_credit"
+  /** The AI service said "slow down" again and again: the item was put aside for the pause as often as allowed. */
+  | "ai_busy"
   /** The job's requirements were confirmed already, so the list was not changed. */
   | "job_not_draft"
   // --- the mail search, and a round of CV reading that stopped as a whole ---

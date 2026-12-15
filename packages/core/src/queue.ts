@@ -17,7 +17,8 @@
 //
 // A work item carries IDs only, never names or text: an item is saved in
 // Redis and its fields are written to the logs. The text stays in Postgres,
-// and the handler reads it by ID.
+// and the handler reads it by ID. Beside the IDs an item may carry a plain
+// number of its own, such as the page of a search or `aiWaits`.
 
 import { DelayedError, Queue, UnrecoverableError, Worker, type Job } from "bullmq";
 import { z } from "zod";
@@ -159,12 +160,15 @@ export const REQUIREMENTS_QUEUE_NAME = "requirements";
  * - `tenantId`: the company, taken by the API from the signed-in user.
  * - `jobId`: the job whose requirements are drafted.
  * - `requestId`: the ID of the API request that queued the item.
+ * - `aiWaits`: how often the item was put aside for the pause of the AI
+ *   calls. Missing until the first time; see `putAsideForAi`.
  */
 export const requirementsWorkItemSchema = z.object({
   workRunId: z.uuid(),
   tenantId: z.uuid(),
   jobId: z.uuid(),
   requestId: z.uuid(),
+  aiWaits: z.number().int().min(0).optional(),
 });
 
 export type RequirementsWorkItem = z.infer<typeof requirementsWorkItemSchema>;
@@ -209,7 +213,7 @@ export class RequirementsQueue extends WorkQueue<RequirementsWorkItem> {
  */
 export function createRequirementsWorker(
   redisUrl: string,
-  run: (item: QueuedRequirementsWorkItem) => Promise<void>,
+  run: (item: QueuedRequirementsWorkItem, token: string | undefined) => Promise<void>,
 ): Worker<RequirementsWorkItem, void, string> {
   return new Worker<RequirementsWorkItem, void, string>(REQUIREMENTS_QUEUE_NAME, run, {
     connection: { url: redisUrl },
@@ -343,6 +347,8 @@ export const CV_READING_QUEUE_NAME = "cv-reading";
  * - `jobId`: the job whose emails are read.
  * - `emailId`: the email, a row in `job_emails`.
  * - `requestId`: the ID of the API request that started the round.
+ * - `aiWaits`: how often the item was put aside for the pause of the AI
+ *   calls. Missing until the first time; see `putAsideForAi`.
  */
 export const cvReadingWorkItemSchema = z.object({
   workRunId: z.uuid(),
@@ -350,6 +356,7 @@ export const cvReadingWorkItemSchema = z.object({
   jobId: z.uuid(),
   emailId: z.uuid(),
   requestId: z.uuid(),
+  aiWaits: z.number().int().min(0).optional(),
 });
 
 export type CvReadingWorkItem = z.infer<typeof cvReadingWorkItemSchema>;
@@ -462,6 +469,35 @@ export async function putAside(
 ): Promise<never> {
   await item.moveToDelayed(Date.now() + waitMs, token);
   throw new DelayedError();
+}
+
+/**
+ * How often one work item is put aside for the pause of the AI calls. An
+ * item that meets the pause once more has waited long enough: its handler
+ * stops the work, and HR starts it again later. A starting value.
+ */
+export const AI_WAITS_MAX = 3;
+
+/** The most that is added at random to an item's wait for the pause. */
+const AI_WAIT_SPREAD_MS = 5000;
+
+/**
+ * Puts a running item aside until the pause of the AI calls is over, and
+ * counts it in the item's `aiWaits`. `waitMs` is the rest of the pause; a
+ * few random seconds are added, so the items that were turned away together
+ * do not all come back in the same moment.
+ *
+ * As with `putAside` it is not a try, and it never returns: it throws a
+ * `PutAsideError`, which the handler must pass on to the queue. The handler
+ * calls it only while the item's `aiWaits` is below `AI_WAITS_MAX`.
+ */
+export async function putAsideForAi<Item extends { aiWaits?: number }>(
+  item: Pick<Job<Item, void, string>, "data" | "updateData" | "moveToDelayed">,
+  token: string | undefined,
+  waitMs: number,
+): Promise<never> {
+  await item.updateData({ ...item.data, aiWaits: (item.data.aiWaits ?? 0) + 1 });
+  return putAside(item, token, waitMs + Math.floor(Math.random() * AI_WAIT_SPREAD_MS));
 }
 
 /**
